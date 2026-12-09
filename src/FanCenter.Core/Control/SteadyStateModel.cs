@@ -3,6 +3,7 @@ namespace FanCenter.Core.Control;
 /// <summary>
 /// 熱模型參數的先驗（RLS 初始值與不確定度）。
 /// <paramref name="MemoryFloorRatio"/>：記憶體負載係數的下限＝此比例 × 功耗係數（0＝不可為負）。
+/// <paramref name="MemoryCeilingRatio"/>：記憶體負載係數的上限＝此比例 × 功耗係數（無限大＝不限制）。
 /// </summary>
 public sealed record ThermalPrior(
     double ThetaPower,
@@ -11,7 +12,8 @@ public sealed record ThermalPrior(
     double VariancePower,
     double VarianceMemory,
     double VarianceBias,
-    double MemoryFloorRatio = 0);
+    double MemoryFloorRatio = 0,
+    double MemoryCeilingRatio = double.PositiveInfinity);
 
 public sealed class SteadyStateModelState
 {
@@ -50,26 +52,49 @@ public sealed class SteadyStateModel
     /// <summary>偏差項每筆資料的過程雜訊（°C²）。</summary>
     private const double BiasDrift = 0.02;
     private const double Exponent = 0.8;
+
+    /// <summary>功耗係數的下限：功耗一定加熱。</summary>
+    internal const double MinThetaPower = 0.5;
+
+    /// <summary>偏差項的範圍（°C）：約等於「實際進風溫度 − 設定的環境溫度」。</summary>
+    internal const double MaxBias = 15;
+
+    /// <summary>
+    /// 功耗係數超過「先驗 × 此倍數」就視為發散：參數已經沿著資料無法區分的方向跑掉，
+    /// 預測在學過的工作點之外毫無意義。該候選模型重設回先驗重新學習。
+    /// </summary>
+    internal const double DivergenceFactor = 20;
+
     private readonly Candidate[] _bank;
 
     public SteadyStateModel(ThermalPrior prior)
     {
         Prior = prior;
-        _bank = Gammas.Select(gamma =>
-        {
-            // 讓不同 γ 的先驗在 u=0.5 時預測相同
-            var scale = G(0.5, ReferenceGamma) / G(0.5, gamma);
-            // 偏差項（約等於「實際進風溫度 − 設定的環境溫度」）會隨室溫、季節、機殼風量漂移，
-            // 給它一點過程雜訊，偏移幾度時幾十筆資料內就能跟上
-            var rls = new RecursiveLeastSquares(
-                new[] { prior.ThetaPower * scale, prior.ThetaMemory * scale, prior.Bias },
-                new[] { prior.VariancePower * scale * scale, prior.VarianceMemory * scale * scale, prior.VarianceBias },
-                lambda: 0.995,
-                maxTrace: 1e5,
-                processNoise: new[] { 0, 0, BiasDrift });
-            return new Candidate(gamma, rls);
-        }).ToArray();
+        _bank = Gammas.Select(gamma => new Candidate(gamma, CreateRls(gamma), MaxThetaPowerFor(gamma))).ToArray();
     }
+
+    /// <summary>讓不同 γ 的先驗在 u=0.5 時預測相同。</summary>
+    private static double PriorScale(double gamma) => G(0.5, ReferenceGamma) / G(0.5, gamma);
+
+    private double MaxThetaPowerFor(double gamma) =>
+        Math.Max(50, Prior.ThetaPower * PriorScale(gamma) * DivergenceFactor);
+
+    private RecursiveLeastSquares CreateRls(double gamma)
+    {
+        var scale = PriorScale(gamma);
+
+        // 偏差項（約等於「實際進風溫度 − 設定的環境溫度」）會隨室溫、季節、機殼風量漂移，
+        // 給它一點過程雜訊，偏移幾度時幾十筆資料內就能跟上
+        return new RecursiveLeastSquares(
+            new[] { Prior.ThetaPower * scale, Prior.ThetaMemory * scale, Prior.Bias },
+            new[] { Prior.VariancePower * scale * scale, Prior.VarianceMemory * scale * scale, Prior.VarianceBias },
+            lambda: 0.995,
+            maxTrace: 1e5,
+            processNoise: new[] { 0, 0, BiasDrift });
+    }
+
+    /// <summary>發散而重設回先驗的次數（累計，含讀入模型檔時丟棄的候選模型）。</summary>
+    public int Resets { get; private set; }
 
     public ThermalPrior Prior { get; }
 
@@ -142,7 +167,11 @@ public sealed class SteadyStateModel
             var error = Math.Clamp(c.Rls.Update(phi, rise, weight), -threshold, threshold);
             c.Mse = c.Updates == 0 ? error * error : (0.85 * c.Mse) + (0.15 * error * error);
             c.Updates++;
-            Project(c.Rls.Theta, Prior.MemoryFloorRatio);
+            Constrain(c.Rls, Prior);
+            if (!IsPlausible(c.Rls.Theta, Prior, c.MaxThetaPower))
+            {
+                Reset(c);
+            }
         }
 
         Samples++;
@@ -231,6 +260,7 @@ public sealed class SteadyStateModel
             return model;
         }
 
+        var kept = 0;
         foreach (var cs in state.Candidates)
         {
             var c = model._bank.FirstOrDefault(b => Math.Abs(b.Gamma - cs.Gamma) < 1e-9);
@@ -239,9 +269,23 @@ public sealed class SteadyStateModel
                 continue;
             }
 
+            // 舊版（沒有上限、只夾單一座標）可能存下已經發散或違反物理限制的參數：丟棄，從先驗重新學
+            if (cs.Theta.Length != 3 || !IsPlausible(cs.Theta, prior, c.MaxThetaPower)
+                || !IsWithinBounds(cs.Theta, prior) || !cs.Covariance.All(double.IsFinite) || !double.IsFinite(cs.Mse))
+            {
+                model.Resets++;
+                continue;
+            }
+
             c.Rls.Import(cs.Theta, cs.Covariance);
             c.Mse = cs.Mse;
             c.Updates = cs.Updates;
+            kept++;
+        }
+
+        if (kept == 0)
+        {
+            return model;
         }
 
         model.Samples = state.Samples;
@@ -260,25 +304,74 @@ public sealed class SteadyStateModel
         phi[2] = 1.0;
     }
 
-    /// <summary>參數投影：維持物理合理性（功耗一定加熱、偏差有限）。</summary>
-    private static void Project(double[] theta, double memoryFloorRatio)
+    /// <summary>
+    /// 參數投影：維持物理合理性——功耗一定加熱、記憶體負載係數在先驗允許的比例內、偏差有限。
+    /// 以共變異數為度量投影（見 <see cref="RecursiveLeastSquares.Constrain"/>），不破壞已學到的擬合。
+    /// </summary>
+    private static void Constrain(RecursiveLeastSquares rls, ThermalPrior prior)
     {
-        theta[0] = Math.Max(theta[0], 0.5);
-        theta[1] = Math.Max(theta[1], memoryFloorRatio * theta[0]);
-        theta[2] = Math.Clamp(theta[2], -15, 15);
+        Span<double> floor = stackalloc double[] { prior.MemoryFloorRatio, -1, 0 };       // θM ≥ 下限比例·θP
+        Span<double> ceiling = stackalloc double[] { -prior.MemoryCeilingRatio, 1, 0 };   // θM ≤ 上限比例·θP
+        Span<double> power = stackalloc double[] { -1, 0, 0 };                           // θP ≥ 下限
+
+        // 投影一個限制可能讓另一個稍微超出：做兩輪，最後再以單一座標夾住，確保結果一定在範圍內
+        for (var pass = 0; pass < 2; pass++)
+        {
+            rls.Constrain(floor, 0);
+            if (double.IsFinite(prior.MemoryCeilingRatio))
+            {
+                rls.Constrain(ceiling, 0);
+            }
+
+            rls.Constrain(power, -MinThetaPower);
+        }
+
+        rls.Theta[2] = Math.Clamp(rls.Theta[2], -MaxBias, MaxBias);
+        rls.Theta[0] = Math.Max(rls.Theta[0], MinThetaPower);
+        rls.Theta[1] = Math.Max(rls.Theta[1], prior.MemoryFloorRatio * rls.Theta[0]);
+        if (double.IsFinite(prior.MemoryCeilingRatio))
+        {
+            rls.Theta[1] = Math.Min(rls.Theta[1], prior.MemoryCeilingRatio * rls.Theta[0]);
+        }
+    }
+
+    /// <summary>參數是有限值、功耗係數沒有發散。</summary>
+    internal static bool IsPlausible(IReadOnlyList<double> theta, ThermalPrior prior, double maxThetaPower) =>
+        theta.All(double.IsFinite) && theta[0] <= maxThetaPower;
+
+    /// <summary>參數在物理限制之內（讀入模型檔時檢查；容許捨入誤差）。</summary>
+    private static bool IsWithinBounds(IReadOnlyList<double> theta, ThermalPrior prior)
+    {
+        const double tolerance = 1e-6;
+        var slack = tolerance * Math.Max(1, Math.Abs(theta[0]));
+        return theta[0] >= MinThetaPower - tolerance
+               && theta[1] >= (prior.MemoryFloorRatio * theta[0]) - slack
+               && (!double.IsFinite(prior.MemoryCeilingRatio) || theta[1] <= (prior.MemoryCeilingRatio * theta[0]) + slack)
+               && Math.Abs(theta[2]) <= MaxBias + tolerance;
+    }
+
+    private void Reset(Candidate c)
+    {
+        c.Rls = CreateRls(c.Gamma);
+        c.Mse = 25;
+        c.Updates = 0;
+        Resets++;
     }
 
     private sealed class Candidate
     {
-        public Candidate(double gamma, RecursiveLeastSquares rls)
+        public Candidate(double gamma, RecursiveLeastSquares rls, double maxThetaPower)
         {
             Gamma = gamma;
             Rls = rls;
+            MaxThetaPower = maxThetaPower;
         }
 
         public double Gamma { get; }
 
-        public RecursiveLeastSquares Rls { get; }
+        public double MaxThetaPower { get; }
+
+        public RecursiveLeastSquares Rls { get; set; }
 
         public double Mse { get; set; } = 25;
 

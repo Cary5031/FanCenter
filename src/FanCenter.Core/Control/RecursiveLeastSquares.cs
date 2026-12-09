@@ -124,6 +124,68 @@ public sealed class RecursiveLeastSquares
         return error;
     }
 
+    /// <summary>
+    /// 把參數投影到線性限制 aᵀθ ≤ b 之內，回傳是否有移動。
+    /// <para>
+    /// 以共變異數 P 為度量（θ ← θ − P·a·(aᵀθ − b)／(aᵀP·a)）：沿「資料最不確定」的方向移動，
+    /// 資料已經確定的參數組合不受影響。只夾單一座標的話，兩個高度相關的特徵（例如 AI 負載下的
+    /// 板卡功耗與記憶體控制器負載）會在「夾回去 → 下一筆資料又推出去」之間沿著限制邊界一路漂移。
+    /// 共變異數不變：限制只是邊界，之後資料把參數帶回可行域內時它就不再作用。
+    /// </para>
+    /// </summary>
+    public bool Constrain(ReadOnlySpan<double> a, double b)
+    {
+        var n = Theta.Length;
+        var violation = -b;
+        for (var i = 0; i < n; i++)
+        {
+            violation += a[i] * Theta[i];
+        }
+
+        if (violation <= 0)
+        {
+            return false;
+        }
+
+        Span<double> pa = stackalloc double[n];
+        var apa = 0.0;
+        for (var i = 0; i < n; i++)
+        {
+            var s = 0.0;
+            for (var j = 0; j < n; j++)
+            {
+                s += P[i, j] * a[j];
+            }
+
+            pa[i] = s;
+            apa += a[i] * s;
+        }
+
+        if (apa > 1e-12 && double.IsFinite(apa))
+        {
+            for (var i = 0; i < n; i++)
+            {
+                Theta[i] -= pa[i] * violation / apa;
+            }
+        }
+        else
+        {
+            // 共變異數在這個方向已經退化：退回歐氏投影
+            var aa = 0.0;
+            for (var i = 0; i < n; i++)
+            {
+                aa += a[i] * a[i];
+            }
+
+            for (var i = 0; i < n; i++)
+            {
+                Theta[i] -= a[i] * violation / aa;
+            }
+        }
+
+        return true;
+    }
+
     public double[] ExportCovariance()
     {
         var n = Theta.Length;

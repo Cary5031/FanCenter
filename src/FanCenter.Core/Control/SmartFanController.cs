@@ -324,16 +324,24 @@ public sealed class SmartFanController
     }
 
     /// <summary>
-    /// 模型反推的所需轉速（%）。保守方向取值：功耗用峰值保持；
-    /// 記憶體負載係數為正時用峰值保持、為負時用目前值。
+    /// 模型反推的所需轉速（%）。功耗用峰值保持（負載一來立即反應，短暫掉功耗不會忽快忽慢）；
+    /// 記憶體負載見 <see cref="FeedforwardLoad"/>。
     /// </summary>
     private static double RequiredPercent(SteadyStateModel model, Runtime rt, double load, double allowedRise)
     {
-        var loadForFeedforward = model.Theta[1] >= 0 ? rt.LoadHold : load;
+        var loadForFeedforward = FeedforwardLoad(model, load, rt.LoadHold);
         return model.RequiredDuty(rt.PowerHold, loadForFeedforward, allowedRise) is double r
             ? Math.Clamp(r, 0, 1.25) * 100
             : 0;
     }
+
+    /// <summary>
+    /// 前饋用的記憶體負載。只有「記憶體負載本身就是主要熱源」的模型（顯示記憶體接面，先驗係數為正）
+    /// 才用峰值保持；熱點、核心等模型的記憶體係數只是修正項，用目前值——
+    /// LLM 推論的記憶體負載一陣一陣的，峰值保持會把每個短暫高峰當成持續負載，前饋因此暴衝。
+    /// </summary>
+    internal static double FeedforwardLoad(SteadyStateModel model, double current, double hold) =>
+        model.Prior.ThetaMemory > 0 && model.Theta[1] >= 0 ? hold : current;
 
     private static string BuildSummary(Evaluation governing, Evaluation selected, double command, bool emergency, bool saturated)
     {

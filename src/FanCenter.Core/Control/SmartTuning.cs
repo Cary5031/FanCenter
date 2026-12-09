@@ -38,11 +38,15 @@ public static class SmartTuningTable
     /// <summary>
     /// 熱模型先驗。熱點／核心的記憶體負載係數可以是負的：同樣的板卡功耗下，
     /// 記憶體吃重（AI、挖礦）的負載有更多功耗花在顯示記憶體，核心反而比較不熱。
+    /// 它也不能是大的正值：記憶體的發熱已經算在板卡功耗裡，記憶體控制器負載本身不會讓 GPU 晶片多出可觀的熱。
+    /// AI 負載下板卡功耗與記憶體負載高度相關，沒有上限時模型會把熱量誤算到記憶體負載上
+    /// （實測 RTX 3090 學到 150 W、記憶體負載 100% 時風扇全速熱點仍有 90°C），
+    /// 前饋就會在記憶體吃重時把風扇推到全速。上限 0.25 倍約等於「最多額外 25 W」。
     /// </summary>
     public static ThermalPrior PriorFor(SensorRole role) => role switch
     {
-        SensorRole.GpuHotSpotTemperature => new(48, 0, 0, 400, 900, 36, MemoryFloorRatio: -1.5),
-        SensorRole.GpuCoreTemperature => new(38, 0, 0, 400, 900, 36, MemoryFloorRatio: -1.5),
+        SensorRole.GpuHotSpotTemperature => new(48, 0, 0, 400, 900, 36, MemoryFloorRatio: -1.5, MemoryCeilingRatio: 0.25),
+        SensorRole.GpuCoreTemperature => new(38, 0, 0, 400, 900, 36, MemoryFloorRatio: -1.5, MemoryCeilingRatio: 0.25),
         SensorRole.GpuMemoryTemperature => new(32, 120, 0, 400, 3600, 36),
         SensorRole.CpuTemperature => new(150, 0, 0, 10000, 25, 64),
 
