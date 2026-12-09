@@ -65,6 +65,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
@@ -316,8 +317,41 @@
                     </StackPanel>
                 </c:HudPanel>
 
+                <!-- 雙風扇同步（筆電 CPU／GPU 風扇共用散熱模組；兩個風扇共用同一份設定） -->
+                <c:HudPanel Grid.Row="4" Header="雙風扇同步" Code="SHARED HEATSINK" Margin="0,0,0,16"
+                            DataContext="{Binding Sync}" Visibility="{Binding Converter={StaticResource Visible}}">
+                    <c:HudPanel.HeaderRight>
+                        <c:Chip Content="{Binding StateText}" Tone="{Binding StateTone}" />
+                    </c:HudPanel.HeaderRight>
+                    <StackPanel>
+                        <CheckBox Content="CPU 或 GPU 溫度過高時，兩個風扇以相同轉速運轉" IsChecked="{Binding Enabled}" />
+                        <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Caption}" FontSize="12" Foreground="{StaticResource TextDimBrush}"
+                                   TextWrapping="Wrap" TextTrimming="None" Margin="46,4,0,0" />
+                        <StackPanel IsEnabled="{Binding Enabled}">
+                            <Rectangle Style="{StaticResource Divider}" />
+                            <DockPanel>
+                                <TextBlock Text="CPU 溫度門檻" Style="{StaticResource RowLabel}" />
+                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}">
+                                    <Run Text="{Binding CpuThreshold, Mode=OneWay, StringFormat='0'}" />
+                                    <Run Text="°C" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                                </TextBlock>
+                                <Slider Minimum="60" Maximum="100" Value="{Binding CpuThreshold}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                            </DockPanel>
+                            <DockPanel Margin="0,8,0,0">
+                                <TextBlock Text="GPU 溫度門檻" Style="{StaticResource RowLabel}" />
+                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}">
+                                    <Run Text="{Binding GpuThreshold, Mode=OneWay, StringFormat='0'}" />
+                                    <Run Text="°C" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                                </TextBlock>
+                                <Slider Minimum="60" Maximum="100" Value="{Binding GpuThreshold}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                            </DockPanel>
+                            <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="0,10,0,0" />
+                        </StackPanel>
+                    </StackPanel>
+                </c:HudPanel>
+
                 <!-- 即時曲線 -->
-                <c:HudPanel Grid.Row="4" Header="即時曲線" Code="5 MIN">
+                <c:HudPanel Grid.Row="5" Header="即時曲線" Code="5 MIN">
                     <c:TimeSeriesChart MinHeight="220" Series="{Binding ChartSeries}" Now="{Binding ChartNow}" WindowSeconds="300" RightMaximum="100" RightUnit="%" />
                 </c:HudPanel>
             </Grid>

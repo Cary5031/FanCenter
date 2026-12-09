@@ -16,6 +16,7 @@ namespace FanCenter.App.ViewModels;
 public sealed partial class FansViewModel : ObservableObject, IPage
 {
     private readonly AppHost _host;
+    private readonly Dictionary<string, FanSyncViewModel> _syncs = new(StringComparer.OrdinalIgnoreCase);
 
     [ObservableProperty]
     private FanItemViewModel? _selected;
@@ -40,9 +41,20 @@ public sealed partial class FansViewModel : ObservableObject, IPage
             .Where(s => s.Kind == SensorKind.Temperature)
             .Select(s => new SensorOption(s.Id, $"{Ui.ShortDevice(layout.FindDevice(s.DeviceId)?.Name ?? string.Empty)} · {(s.Role != SensorRole.None ? Ui.RoleShort(s.Role) : s.Name)}"))
             .ToList();
+
+        // 雙風扇同步：筆電上兩個以上可控風扇共用散熱模組（與控制引擎的分組方式一致）
+        _syncs.Clear();
+        foreach (var device in layout.Devices.Where(d => d.Kind == DeviceKind.Laptop && d.Fans.Count(f => f.CanControl) >= 2))
+        {
+            var sync = new FanSyncViewModel(_host, device.Id);
+            sync.Load(config);
+            _syncs[device.Id] = sync;
+        }
+
         foreach (var fan in layout.Fans)
         {
-            var item = new FanItemViewModel(_host, fan, layout, temperatures);
+            var sync = fan.CanControl ? _syncs.GetValueOrDefault(fan.DeviceId) : null;
+            var item = new FanItemViewModel(_host, fan, layout, temperatures, sync);
             item.Load(config);
             Items.Add(item);
         }
@@ -67,6 +79,11 @@ public sealed partial class FansViewModel : ObservableObject, IPage
         {
             item.Load(config);
         }
+
+        foreach (var sync in _syncs.Values)
+        {
+            sync.Load(config);
+        }
     }
 
     public void Update(EngineSnapshot snapshot)
@@ -74,6 +91,11 @@ public sealed partial class FansViewModel : ObservableObject, IPage
         foreach (var item in Items)
         {
             item.Update(snapshot);
+        }
+
+        foreach (var sync in _syncs.Values)
+        {
+            sync.Update(snapshot);
         }
 
         Selected?.UpdateChart(snapshot);
@@ -162,10 +184,11 @@ public sealed partial class FanItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _heatLoadAssist;
 
-    public FanItemViewModel(AppHost host, FanInfo info, HardwareLayout layout, IReadOnlyList<SensorOption> temperatureSensors)
+    public FanItemViewModel(AppHost host, FanInfo info, HardwareLayout layout, IReadOnlyList<SensorOption> temperatureSensors, FanSyncViewModel? sync = null)
     {
         _host = host;
         Info = info;
+        Sync = sync;
         _device = layout.FindDevice(info.DeviceId);
         DeviceName = _device is null ? string.Empty : Ui.ShortDevice(_device.Name);
         HardwareMin = info.AllowsZero ? 0 : info.MinPercent;
@@ -174,6 +197,9 @@ public sealed partial class FanItemViewModel : ObservableObject
     }
 
     public FanInfo Info { get; }
+
+    /// <summary>所在散熱模組的雙風扇同步（不屬於任何同步組時為 null）。</summary>
+    public FanSyncViewModel? Sync { get; }
 
     public string Id => Info.Id;
 
@@ -367,7 +393,10 @@ public sealed partial class FanItemViewModel : ObservableObject
         Status = state.Error is { } error ? $"{state.Status}（{error}）" : state.Status;
         Controlled = state.Controlled;
         Emergency = state.Emergency;
-        LiveModeText = !CanControl ? "僅監控" : state.Emergency ? "全速保護" : Ui.ModeName(state.Mode);
+        LiveModeText = !CanControl ? "僅監控"
+            : state.Emergency ? "全速保護"
+            : state.Following ? $"{Ui.ModeName(state.Mode)} · 同步"
+            : Ui.ModeName(state.Mode);
         LiveModeTone = !CanControl ? Tone.Mute : Ui.ModeTone(state.Mode, state.Controlled, state.Emergency);
         Accent = state.Emergency ? Ui.LimitColor : state.Mode == FanControlMode.Smart && state.Controlled ? Ui.DemandColor : Ui.CoreColor;
         CurveInput = state.CurveInput;

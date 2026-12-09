@@ -30,6 +30,42 @@ public class SmartFanControllerTests
     };
 
     [Fact]
+    public void FollowingRaisesOutputWithoutWindingDownIntegral()
+    {
+        // 雙風扇同步：被另一個風扇拉高時輸出跟上，但「低於目標」的誤差不累積到積分，解除後回到原本的需求
+        var cpu = Constraint("cpu", SensorRole.CpuTemperature, 85, 98);
+        SmartInput Follow(double applied, double follow, double max = 100) => new()
+        {
+            Dt = 1,
+            AppliedDuty = applied,
+            MinDuty = 30,
+            MaxDuty = max,
+            Ambient = 26,
+            Learning = false,
+            FollowDuty = follow,
+            Constraints = new[] { new ConstraintInput { Config = cpu, Name = "cpu", Temperature = 83 } },
+        };
+
+        var alone = new SmartFanController("alone", models: null);
+        var follower = new SmartFanController("follower", models: null);
+        var start = alone.Compute(Follow(50, 0)).OwnDemand;
+        Assert.Equal(start, follower.Compute(Follow(50, 0)).OwnDemand, 6);
+
+        var aloneOwn = start;
+        SmartOutput? followed = null;
+        for (var t = 0; t < 120; t++)
+        {
+            aloneOwn = alone.Compute(Follow(aloneOwn, 0)).OwnDemand;
+            followed = follower.Compute(Follow(90, 90));
+        }
+
+        Assert.True(aloneOwn < start - 10, $"沒有跟隨時，略低於目標的溫度會讓需求慢慢降低（{start:0.0} → {aloneOwn:0.0}）");
+        Assert.Equal(90, followed!.Demand, 6);
+        Assert.True(Math.Abs(followed.OwnDemand - start) < 1, $"跟隨期間自己的需求不應被拉低（{start:0.0} → {followed.OwnDemand:0.0}）");
+        Assert.Equal(80, follower.Compute(Follow(90, 90, max: 80)).Demand, 6);
+    }
+
+    [Fact]
     public void CoolSystemRunsAtMinimum()
     {
         var hot = Constraint("hot", SensorRole.GpuHotSpotTemperature, 88, 102);

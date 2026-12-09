@@ -28,7 +28,23 @@ public sealed record FanState(
     string? Error,
     SmartOutput? Smart,
     double? DemandPercent,
-    double? CurveInput);
+    double? CurveInput,
+    bool Following = false);
+
+/// <summary>共用散熱模組（例如筆電 CPU／GPU 風扇）的雙風扇同步狀態。</summary>
+/// <param name="GroupId">散熱模組所在裝置的 Id。</param>
+/// <param name="Ready">同組至少兩個風扇在軟體控制下（非自動模式），同步才有作用。</param>
+public sealed record FanSyncState(
+    string GroupId,
+    IReadOnlyList<string> FanIds,
+    bool Enabled,
+    bool Ready,
+    bool Active,
+    double? CpuTemperature,
+    string? CpuLabel,
+    double? GpuTemperature,
+    string? GpuLabel,
+    string Status);
 
 public sealed record PowerLimitState(
     string ChannelId,
@@ -54,7 +70,8 @@ public sealed record EngineSnapshot(
     IReadOnlyList<PowerLimitState> PowerLimits,
     IReadOnlyList<PowerModeState> PowerModes,
     IReadOnlyList<EngineAlert> Alerts,
-    string? SimulationPhase)
+    string? SimulationPhase,
+    IReadOnlyList<FanSyncState> FanSyncs)
 {
     public double? Value(string? sensorId) =>
         sensorId is not null && Sensors.TryGetValue(sensorId, out var s) ? s.Value : null;

@@ -37,6 +37,12 @@ public sealed class SmartInput
     /// <summary>上一輪輸出被升速率限制（防止積分飽和）。</summary>
     public bool RateLimitedUp { get; init; }
 
+    /// <summary>
+    /// 跟隨轉速（雙風扇同步）：輸出不低於此值（仍受 <see cref="MaxDuty"/> 限制）。跟隨期間散熱比自己需要的多，
+    /// 「低於目標」的誤差不累積到積分，同步解除時才不會因積分被拉低而轉速不足。
+    /// </summary>
+    public double FollowDuty { get; init; }
+
     public IReadOnlyList<ConstraintInput> Constraints { get; init; } = Array.Empty<ConstraintInput>();
 }
 
@@ -57,6 +63,8 @@ public sealed record ConstraintStatus(
     bool Governing,
     bool Stale);
 
+/// <param name="Demand">輸出轉速（含跟隨）。</param>
+/// <param name="OwnDemand">只依自己的溫度條件算出的轉速（不含跟隨）。</param>
 public sealed record SmartOutput(
     double Demand,
     bool Emergency,
@@ -66,7 +74,8 @@ public sealed record SmartOutput(
     double Feedforward,
     double Feedback,
     IReadOnlyList<ConstraintStatus> Constraints,
-    string Summary);
+    string Summary,
+    double OwnDemand);
 
 /// <summary>
 /// 智慧風扇控制器：多個溫度限制條件（GPU 熱點、記憶體接面、核心、CPU…）同時控制一個風扇。
@@ -201,7 +210,7 @@ public sealed class SmartFanController
 
         if (evals.Count == 0)
         {
-            return new SmartOutput(input.AppliedDuty, false, true, false, null, 0, 0, stale, "所有溫度感測器失效");
+            return new SmartOutput(input.AppliedDuty, false, true, false, null, 0, 0, stale, "所有溫度感測器失效", input.AppliedDuty);
         }
 
         var selected = evals[0];
@@ -215,15 +224,17 @@ public sealed class SmartFanController
 
         var rawDemand = selected.Demand;
         var emergencyAny = evals.Any(e => e.Emergency);
-        var command = emergencyAny ? 100 : Math.Clamp(rawDemand, input.MinDuty, input.MaxDuty);
+        var ownCommand = emergencyAny ? 100 : Math.Clamp(rawDemand, input.MinDuty, input.MaxDuty);
+        var command = Math.Max(ownCommand, Math.Min(input.FollowDuty, input.MaxDuty));
+        var following = command > ownCommand + 0.5;
 
         // 只有主導輸出的條件積分；其他條件凍結（積分只代表自己模型的殘差，不被別的條件污染）。
-        // 防飽和：輸出已頂到上下限、或升速被聲學限速時不積分。
+        // 防飽和：輸出已頂到上下限、跟隨其他風扇、或升速被聲學限速時不積分。
         // 積分區間：溫度遠低於目標（升溫暫態）時不累積負誤差，以免抵銷模型前饋。
         // 趨勢閘：溫度已經自己朝目標移動（低於目標且仍在升溫、或高於目標且正在降溫）時不積分——
         // 那是熱慣性造成的暫態誤差，不是模型誤差；等溫度停下來還有落差才修正。
         var saturatedHigh = rawDemand >= input.MaxDuty && selected.Error > 0;
-        var saturatedLow = rawDemand <= input.MinDuty && selected.Error < 0;
+        var saturatedLow = (rawDemand <= input.MinDuty || following) && selected.Error < 0;
         var rateLimited = input.RateLimitedUp && selected.Error > 0;
         var settleSlope = selected.Runtime.Tuning.SteadyMaxSlope;
         var approaching = (selected.Error < 0 && selected.Slope > settleSlope)
@@ -268,9 +279,10 @@ public sealed class SmartFanController
             .Concat(stale)
             .ToList();
 
-        var feedback = command - selected.Feedforward;
-        var summary = BuildSummary(governing, selected, command, emergencyAny, saturated);
-        return new SmartOutput(command, emergencyAny, false, saturated, governing.Input.Config.SensorId, selected.Feedforward, feedback, statuses, summary);
+        // 回授與摘要只描述自己的控制（跟隨的部分由引擎另外說明）
+        var feedback = ownCommand - selected.Feedforward;
+        var summary = BuildSummary(governing, selected, ownCommand, emergencyAny, saturated);
+        return new SmartOutput(command, emergencyAny, false, saturated, governing.Input.Config.SensorId, selected.Feedforward, feedback, statuses, summary, ownCommand);
     }
 
     private readonly record struct ModelTerms(double Confidence, double? Steady, double Predicted, double Error, double Feedforward);

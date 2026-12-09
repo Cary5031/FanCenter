@@ -38,6 +38,11 @@ public sealed class ControlEngine : IDisposable
     internal const double HeatAssistCeiling = 60;
     private const double HeatSmoothingSeconds = 20;
 
+    // 雙風扇同步：溫度持續超過門檻這麼久才啟動（濾掉 CPU 短暫加速造成的尖峰）；
+    // 持續低於「門檻 − 遲滯」這麼久才解除（筆電 EC 的 CPU 溫度跳動大，避免反覆開關）
+    public const double FanSyncConfirmSeconds = 3;
+    public const double FanSyncReleaseSeconds = 15;
+
     private static readonly SensorRole[] GpuRoles =
     {
         SensorRole.GpuHotSpotTemperature,
@@ -56,6 +61,7 @@ public sealed class ControlEngine : IDisposable
     private readonly Dictionary<string, FanRuntime> _fans = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PowerLimitRuntime> _limits = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PowerModeRuntime> _modes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FanSyncRuntime> _syncs = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, double> _recoveredLimits = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _recoveredModes = new(StringComparer.OrdinalIgnoreCase);
 
@@ -383,6 +389,7 @@ public sealed class ControlEngine : IDisposable
         }
 
         UpdateSystemHeat(dt, now, freshAge);
+        UpdateFanSync(dt, now, freshAge);
 
         foreach (var fan in _hub.Fans)
         {
@@ -500,6 +507,8 @@ public sealed class ControlEngine : IDisposable
         var mode = fc?.Mode ?? FanControlMode.Auto;
         rt.Emergency = false;
         rt.Demand = null;
+        rt.OwnDemand = null;
+        rt.Following = false;
         rt.CurveInput = null;
         if (mode != FanControlMode.Smart)
         {
@@ -556,7 +565,11 @@ public sealed class ControlEngine : IDisposable
             lo = hi;
         }
 
+        // 雙風扇同步：跟上同組風扇自己算出的需求（不超過這個風扇的最高轉速）
+        double? follow = rt.SyncFloor is double floor ? Math.Min(floor, hi) : null;
+
         double? target = null;
+        double? own = null;
         double rampUp, rampDown, delay;
         var emergency = false;
         string status;
@@ -565,6 +578,7 @@ public sealed class ControlEngine : IDisposable
         {
             case FanControlMode.Manual:
                 target = Math.Clamp(fc.ManualPercent, hwMin, hwMax);
+                own = target;
                 (rampUp, rampDown, delay) = (100.0, 100.0, 0.0);
                 status = $"手動 {target:0}%";
                 break;
@@ -583,6 +597,7 @@ public sealed class ControlEngine : IDisposable
                 {
                     rt.CurveInput = temperature;
                     target = Math.Clamp(rt.Curve.Evaluate(fc.Curve.Points, temperature, fc.Curve.Hysteresis), lo, hi);
+                    own = target;
                     status = $"曲線：{ConfigFactory.LabelFor(sensor!)} {temperature:0.0}°C → {target:0}%";
                 }
                 else
@@ -606,7 +621,7 @@ public sealed class ControlEngine : IDisposable
                     break;
                 }
 
-                var output = rt.Smart.Compute(BuildSmartInput(fan, fc, rt, dt, now, freshAge, lo, hi));
+                var output = rt.Smart.Compute(BuildSmartInput(fan, fc, rt, dt, now, freshAge, lo, hi, follow ?? 0));
                 rt.LastSmart = output;
                 if (output.AllStale)
                 {
@@ -615,6 +630,7 @@ public sealed class ControlEngine : IDisposable
                 else
                 {
                     target = output.Demand;
+                    own = output.OwnDemand;
                     emergency = output.Emergency;
                     status = output.Summary;
                 }
@@ -627,6 +643,7 @@ public sealed class ControlEngine : IDisposable
         if (CheckHardLimit(rt, GuardSensors(fan, fc), now, freshAge) is string reason)
         {
             target = hwMax;
+            own = hwMax;
             emergency = true;
             status = $"⚠ 溫度極限保護：{reason} → 全速";
         }
@@ -639,6 +656,23 @@ public sealed class ControlEngine : IDisposable
             return;
         }
 
+        // 手動、曲線模式在這裡跟上同組風扇（智慧控溫已在控制器內處理，才能同時凍結積分）
+        if (follow is double f && f > desired)
+        {
+            desired = f;
+        }
+
+        rt.OwnDemand = own;
+        rt.Following = own is double o && desired > o + 0.5;
+        if (rt.Following)
+        {
+            status += $" ｜ 雙風扇同步：跟隨 {rt.SyncLeader} → {desired:0}%";
+        }
+        else if (rt.SyncActive)
+        {
+            status += " ｜ 雙風扇同步中";
+        }
+
         rt.Emergency = emergency;
         rt.Demand = desired;
         rt.Status = status;
@@ -646,7 +680,7 @@ public sealed class ControlEngine : IDisposable
         WriteFan(rt, ToHardware(fan, shaped), now);
     }
 
-    private SmartInput BuildSmartInput(IFanChannel fan, FanConfig fc, FanRuntime rt, double dt, DateTime now, TimeSpan freshAge, double lo, double hi)
+    private SmartInput BuildSmartInput(IFanChannel fan, FanConfig fc, FanRuntime rt, double dt, DateTime now, TimeSpan freshAge, double lo, double hi, double follow)
     {
         var constraints = new List<ConstraintInput>(fc.Smart.Constraints.Count);
         foreach (var c in fc.Smart.Constraints)
@@ -685,6 +719,7 @@ public sealed class ControlEngine : IDisposable
             Ambient = _config.AmbientTemperature,
             Learning = _config.LearningEnabled,
             RateLimitedUp = rt.Shaper.LastRateLimitedUp,
+            FollowDuty = follow,
             Constraints = constraints,
         };
     }
@@ -865,6 +900,178 @@ public sealed class ControlEngine : IDisposable
         rt.Channel = fan;
         return rt;
     }
+
+    // ───────────────────────────── 雙風扇同步 ─────────────────────────────
+
+    /// <summary>
+    /// 共用散熱模組的雙風扇同步：筆電的 CPU／GPU 風扇吹同一組熱導管與鰭片。CPU 或 GPU 任一溫度持續超過門檻時，
+    /// 同組每個風扇的最低轉速拉到其他風扇（上一週期）自己算出的需求，兩個風扇就以較高的那個轉速一起運轉。
+    /// 參考的是「自己的」需求而不是同步後的轉速，兩個風扇才不會互相鎖在高轉速；
+    /// 多出來的風量讓溫度下降後，主導的風扇需求降低，另一個也跟著降。CPU 與 GPU 都持續低於「門檻 − 遲滯」才解除。
+    /// </summary>
+    private void UpdateFanSync(double dt, DateTime now, TimeSpan freshAge)
+    {
+        foreach (var rt in _fans.Values)
+        {
+            rt.SyncActive = false;
+            rt.SyncFloor = null;
+            rt.SyncLeader = null;
+        }
+
+        var cfg = _config.FanSync ?? new FanSyncConfig();
+        var groups = _hub.Fans
+            .Where(f => f.CanControl && f.Device.Kind == DeviceKind.Laptop)
+            .GroupBy(f => f.Device.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() >= 2)
+            .ToList();
+        foreach (var gone in _syncs.Keys.Where(k => !groups.Any(g => string.Equals(g.Key, k, StringComparison.OrdinalIgnoreCase))).ToList())
+        {
+            _syncs.Remove(gone);
+        }
+
+        foreach (var group in groups)
+        {
+            if (!_syncs.TryGetValue(group.Key, out var sync))
+            {
+                sync = new FanSyncRuntime();
+                _syncs[group.Key] = sync;
+            }
+
+            var fans = group.ToList();
+            var sensors = SyncSensors(fans).ToList();
+            var (cpu, cpuSensor) = Hottest(sensors.Where(s => s.Role == SensorRole.CpuTemperature), now, freshAge);
+            var (gpu, gpuSensor) = Hottest(sensors.Where(s => GpuRoles.Contains(s.Role)), now, freshAge);
+            var controlled = fans.Where(f => UnderSoftwareControl(f, now)).ToList();
+            var ready = cfg.Enabled && controlled.Count >= 2;
+
+            // 一律以「持續超過門檻」判斷：EC 的 CPU 溫度偶爾會瞬間跳到臨界值附近，那一下過熱的風扇自己會全速，
+            // 不必把另一個風扇也拉起來；真的持續過熱時溫度一定超過門檻，3 秒內就會同步
+            var over = cpu >= cfg.CpuThreshold || gpu >= cfg.GpuThreshold;
+            var clear = !(cpu >= cfg.CpuThreshold - cfg.Hysteresis) && !(gpu >= cfg.GpuThreshold - cfg.Hysteresis);
+            var names = string.Join("、", fans.Select(f => f.Name));
+
+            if (!ready)
+            {
+                if (sync.Active)
+                {
+                    _log.Info($"雙風扇同步解除：{(cfg.Enabled ? "有風扇已改回自動模式" : "已關閉同步")}");
+                }
+
+                sync.Active = false;
+                sync.OverSeconds = 0;
+                sync.ClearSeconds = 0;
+            }
+            else if (!sync.Active)
+            {
+                sync.OverSeconds = over ? sync.OverSeconds + dt : 0;
+                if (sync.OverSeconds >= FanSyncConfirmSeconds)
+                {
+                    sync.Active = true;
+                    sync.ClearSeconds = 0;
+                    sync.Reason = cpu >= cfg.CpuThreshold
+                        ? $"{ConfigFactory.LabelFor(cpuSensor!)} {cpu:0}°C ≥ {cfg.CpuThreshold:0}°C"
+                        : $"{ConfigFactory.LabelFor(gpuSensor!)} {gpu:0}°C ≥ {cfg.GpuThreshold:0}°C";
+                    _log.Info($"雙風扇同步啟動：{sync.Reason}，{names}以相同轉速運轉");
+                }
+            }
+            else
+            {
+                sync.ClearSeconds = clear ? sync.ClearSeconds + dt : 0;
+                if (sync.ClearSeconds >= FanSyncReleaseSeconds)
+                {
+                    sync.Active = false;
+                    sync.OverSeconds = 0;
+                    _log.Info($"雙風扇同步解除：CPU {Celsius(cpu)}、GPU {Celsius(gpu)}，已持續 {FanSyncReleaseSeconds:0} 秒低於門檻 −{cfg.Hysteresis:0}°C");
+                }
+            }
+
+            if (sync.Active)
+            {
+                foreach (var fan in controlled)
+                {
+                    var rt = FanRuntimeFor(fan);
+                    rt.SyncActive = true;
+                    foreach (var other in controlled.Where(o => !ReferenceEquals(o, fan)))
+                    {
+                        var leader = FanRuntimeFor(other);
+                        if (leader.OwnDemand is double demand && demand > (rt.SyncFloor ?? double.NegativeInfinity))
+                        {
+                            rt.SyncFloor = demand;
+                            rt.SyncLeader = other.Name;
+                        }
+                    }
+                }
+            }
+
+            var status = !cfg.Enabled ? "已關閉"
+                : controlled.Count < 2 ? $"待命：{names}都設為手動、曲線或智慧控溫時才會同步"
+                : sync.Active ? $"同步中：{sync.Reason}"
+                : $"待命：CPU {Celsius(cpu)}／門檻 {cfg.CpuThreshold:0}°C · GPU {Celsius(gpu)}／門檻 {cfg.GpuThreshold:0}°C";
+            sync.State = new FanSyncState(
+                group.Key,
+                fans.Select(f => f.Id).ToList(),
+                cfg.Enabled,
+                ready,
+                sync.Active,
+                cpu,
+                cpuSensor is null ? null : ConfigFactory.LabelFor(cpuSensor),
+                gpu,
+                gpuSensor is null ? null : ConfigFactory.LabelFor(gpuSensor),
+                status);
+        }
+    }
+
+    /// <summary>同組風扇監看的 CPU／GPU 溫度：啟用中的智慧控溫條件，以及曲線模式的溫度來源。</summary>
+    private IEnumerable<Sensor> SyncSensors(IEnumerable<IFanChannel> fans)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var fan in fans)
+        {
+            if (_config.Fans.GetValueOrDefault(fan.Id) is not { } fc)
+            {
+                continue;
+            }
+
+            var ids = fc.Smart.Constraints.Where(c => c.Enabled).Select(c => (string?)c.SensorId);
+            if (fc.Mode == FanControlMode.Curve)
+            {
+                ids = ids.Append(fc.Curve.SensorId);
+            }
+
+            foreach (var id in ids)
+            {
+                if (_hub.FindSensor(id) is { } sensor
+                    && (sensor.Role == SensorRole.CpuTemperature || GpuRoles.Contains(sensor.Role))
+                    && seen.Add(sensor.Id))
+                {
+                    yield return sensor;
+                }
+            }
+        }
+    }
+
+    private bool UnderSoftwareControl(IFanChannel fan, DateTime now) =>
+        fan.CanControl
+        && fan.Device.PollingEnabled
+        && now >= _failSafeUntil
+        && now >= FanRuntimeFor(fan).RetryAfter
+        && _config.Fans.GetValueOrDefault(fan.Id) is { Mode: not FanControlMode.Auto };
+
+    private static (double? Value, Sensor? Sensor) Hottest(IEnumerable<Sensor> sensors, DateTime now, TimeSpan freshAge)
+    {
+        (double? Value, Sensor? Sensor) best = (null, null);
+        foreach (var sensor in sensors)
+        {
+            if (Fresh(sensor, now, freshAge) is double t && (best.Value is null || t > best.Value))
+            {
+                best = (t, sensor);
+            }
+        }
+
+        return best;
+    }
+
+    private static string Celsius(double? value) => value is double v ? $"{v:0}°C" : "--";
 
     // ───────────────────────────── 功耗上限 ─────────────────────────────
 
@@ -1458,7 +1665,8 @@ public sealed class ControlEngine : IDisposable
                 rt.Error,
                 rt.LastSmart,
                 rt.Demand,
-                rt.CurveInput));
+                rt.CurveInput,
+                rt.Following));
         }
 
         var limits = new List<PowerLimitState>();
@@ -1486,7 +1694,8 @@ public sealed class ControlEngine : IDisposable
 
         var simulation = _hub.Providers.OfType<SimulatedProvider>().FirstOrDefault();
         var phase = simulation is null ? null : (simulation.OverridePhase ?? simulation.CurrentPhase).Name;
-        return new EngineSnapshot(now, tickMilliseconds, ++_sequence, _layout.Version, sensors, fans, limits, modes, _alerts.Active(), phase);
+        var syncs = _syncs.Values.Select(s => s.State).OfType<FanSyncState>().ToList();
+        return new EngineSnapshot(now, tickMilliseconds, ++_sequence, _layout.Version, sensors, fans, limits, modes, _alerts.Active(), phase, syncs);
     }
 
     private void RecoverPreviousSession()
@@ -1719,6 +1928,20 @@ public sealed class ControlEngine : IDisposable
 
         public double? Demand { get; set; }
 
+        /// <summary>這個週期只依自己的模式與條件算出的需求（不含雙風扇同步），供同組風扇跟隨。</summary>
+        public double? OwnDemand { get; set; }
+
+        /// <summary>這個週期的輸出是被雙風扇同步拉高的。</summary>
+        public bool Following { get; set; }
+
+        /// <summary>所在散熱模組正在雙風扇同步。</summary>
+        public bool SyncActive { get; set; }
+
+        /// <summary>雙風扇同步要求的最低轉速：同組其他風扇上一週期自己的需求中最高者。</summary>
+        public double? SyncFloor { get; set; }
+
+        public string? SyncLeader { get; set; }
+
         public double? CurveInput { get; set; }
 
         public string Status { get; set; } = "初始化中";
@@ -1730,6 +1953,19 @@ public sealed class ControlEngine : IDisposable
         public double StallSeconds { get; set; }
 
         public double SaturatedSeconds { get; set; }
+    }
+
+    private sealed class FanSyncRuntime
+    {
+        public bool Active { get; set; }
+
+        public double OverSeconds { get; set; }
+
+        public double ClearSeconds { get; set; }
+
+        public string? Reason { get; set; }
+
+        public FanSyncState? State { get; set; }
     }
 
     private sealed class PowerLimitRuntime

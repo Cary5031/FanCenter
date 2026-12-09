@@ -71,6 +71,9 @@ public sealed class AppConfig
 
     public Dictionary<string, FanConfig> Fans { get; set; } = new();
 
+    /// <summary>共用散熱模組的雙風扇同步（筆電 CPU／GPU 風扇）。</summary>
+    public FanSyncConfig FanSync { get; set; } = new();
+
     public Dictionary<string, PowerLimitConfig> PowerLimits { get; set; } = new();
 
     /// <summary>效能模式通道 Id → 選項 Key。未列出的通道不管理。</summary>
@@ -109,6 +112,25 @@ public sealed class FanConfig
     public CurveConfig Curve { get; set; } = new();
 
     public SmartConfig Smart { get; set; } = new();
+}
+
+/// <summary>
+/// 共用散熱模組的雙風扇同步。筆電的 CPU 與 GPU 風扇吹的是同一組熱導管與散熱鰭片：
+/// CPU 或 GPU 任一溫度過高時，讓兩個風扇以相同（較高的）轉速一起運轉，比只靠一個風扇拚全速更有效。
+/// 只影響非自動模式的風扇；同步只會提高轉速，也不超過各風扇的最高轉速。
+/// </summary>
+public sealed class FanSyncConfig
+{
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>CPU 溫度達到此值（°C）時同步。</summary>
+    public double CpuThreshold { get; set; } = 85;
+
+    /// <summary>GPU 溫度（風扇監看的 GPU 溫度中最高者，通常是熱點）達到此值（°C）時同步。</summary>
+    public double GpuThreshold { get; set; } = 85;
+
+    /// <summary>CPU 與 GPU 都降到「門檻 − 此值」以下才解除同步（°C）。</summary>
+    public double Hysteresis { get; set; } = 5;
 }
 
 public sealed record CurvePoint(double Temperature, double Percent);
