@@ -1,0 +1,184 @@
+# AI 交接文件：FanCenter
+
+給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
+
+- 最後更新：2026-12-09，對應 v1.2.0（`7ed8ad3`）
+- 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
+- 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
+
+**維護方式**：每次重要修改、實機測試或部署變動之後，更新〈3. 修改紀錄〉〈5. 實機驗證紀錄〉〈6. 開發機部署現況〉，以及上面的日期與版本。**這個儲存庫是公開的**：不要寫入私人 email、含使用者名稱的路徑、硬體序號或帳號資訊。
+
+---
+
+## 1. 必守規則
+
+1. **寫入硬體前要使用者明確同意。**
+   - 已驗證可以寫入的只有兩種：EC 主風扇與副風扇轉速表的轉速（duty）位元組；SMU 指令 0x14／0x15／0x16，範圍 15–75 W。
+   - EC 的門檻溫度、0x2F、EC 指令 0xB1／0xB2 都沒有試過，不要寫。OEM 指令 0xB7／0xB6／0xBA／0xB9 試過無效。
+   - SMU 的其他指令、或高於 75 W，都要先問。降低功耗上限的測試，執行前要先告知。
+2. **風扇有沒有反應，只有使用者的耳朵能確認。** EC 沒有轉速計；記憶體溫度幾秒內就跟著負載變，溫度下降不能當證據。
+3. **不要自己改使用者的設定**（風扇模式、功耗模式、設定檔）。唯一例外：過熱時切回自動。
+4. **不要隨便停掉常駐的 FanCenter。** 需要更新或測試時，用 `FanCenter.exe --exit` 讓它正常結束（會先把 EC 轉速表寫回 BIOS 預設、還原功耗上限），做完立刻用排程重新啟動。
+5. **不要開啟 LibreHardwareMonitor 的 Storage**（`IsStorageEnabled`）。它的磁碟列舉（DiskInfoToolkit）偶爾會讓整個行程當掉；儲存裝置改由 `NvmeStorageProvider` 用 Windows 唯讀 IOCTL 讀取。
+6. **Git 身分**：commit 的作者與提交者一律用 GitHub 的 noreply 地址 `46435315+Cary5031@users.noreply.github.com`。開發機的 git 設定是私人 email，commit 時加 `-c user.email=<noreply>`，推送前用 `git log origin/main..HEAD --format='%ae %ce'` 檢查。
+7. **只有使用者要求時才 commit／push。** 工作流程：功能分支 → 快轉 `main` → 改 `Directory.Build.props` 的版本 → tag → GitHub Release（附單一執行檔與 SHA-256）。使用者也會從其他電腦推送，動手前先 `git fetch`。
+8. **.NET 9 的官方支援已在 2026-11-10 結束。** 改成 .NET 10 要先問使用者。
+
+---
+
+## 2. 專案概況
+
+- Windows 風扇與功耗智慧控制：WPF 圖形介面（`FanCenter.App`）、核心程式庫（`FanCenter.Core`）、命令列工具（`FanCenter.Cli`）、xUnit 測試。.NET 9、x64。
+- 儲存庫：<https://github.com/Cary5031/FanCenter>，2026-12-09 起公開，MIT 授權（第三方元件見 README〈授權〉）。
+- 建置與測試：
+
+  ```powershell
+  dotnet build FanCenter.sln -c Release
+  dotnet test FanCenter.sln -c Release
+  dotnet publish src\FanCenter.App\FanCenter.App.csproj -c Release -p:PublishProfile=SingleFile   # → publish\win-x64\FanCenter.exe
+  ```
+
+- 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個）。
+
+---
+
+## 3. 修改紀錄
+
+| commit | 版本 | 內容 |
+|---|---|---|
+| `5fac63c` | | 初版：GPU 熱點／記憶體接面預測控溫、NVIDIA 功耗上限調節 |
+| `6fd85fc` | | 單一執行檔內附 PawnIO 安裝程式 |
+| `98bf3ac` | v1.0.0 | README 加上預先編譯執行檔的下載連結 |
+| `c90d530` | v1.1.0 | 筆電雙風扇同步：CPU 或 GPU 過熱時兩個風扇以相同轉速運轉 |
+| `b136fd0` | | 支援 Minisforum AI X1 Pro：EC 風扇、CPU 功耗上限（SMU）、記憶體溫度保護（細節見下） |
+| `4d62d78` | | 加入 MIT 授權與 README〈授權〉第三方元件表 |
+| `42b1407` | | 感測器：多張 NVIDIA 卡的顯示記憶體改用 NVML 逐卡讀取；新增電池、網路（只列實體網卡）、系統記憶體、ACPI 熱區；新增「傳輸速率」類型 |
+| `7ed8ad3` | v1.2.0 | 版本 1.2.0：第一個包含 X1 Pro 支援的公開版本 |
+
+### X1 Pro 支援（`b136fd0`）的內容與脈絡
+
+- 使用者要求：讓 FanCenter 完整偵測、控制這台 AI X1 Pro；另外加上記憶體溫度偵測，因為記憶體過熱會降頻。
+- 新增的硬體來源：
+  - `Hardware/Minisforum/`：EC 風扇（`MinisforumEcProvider`、`X1ProEc`）、診斷（`X1ProDiagnostics`）、與 X1Pro-FanControl 協調（`X1ProFanControlPeer`）
+  - `Hardware/Amd/`：Ryzen SMU（`RyzenSmu`、`RyzenSmuProvider`）、AMD 顯示驅動 ADL（`AdlPmLogProvider`）
+  - `Hardware/PawnIO/`：PawnIO 模組載入（`PawnIoModule`，模組取自 LibreHardwareMonitorLib 內嵌的資源）、ACPI EC 交易（`AcpiEmbeddedController`）
+  - `Hardware/Windows/NvmeStorageProvider`：取代 LHM Storage
+- 引擎：風扇可以宣告冷卻對象（`CoolingRoles`）與安全轉速（`FailsafePercent`）；自動模式下仍守記憶體的溫度極限；CPU 的智慧功耗調節以「負責 CPU 的風扇」為準（X1 Pro 是主機板 EC 的主風扇）。
+- 實機測試後補上的修正：EC 交易逾時重試、判定「被別的程式改掉」前先重讀、簽章改成每 60 秒檢查一次（原因見〈4. EC 與作業系統的競爭〉）。
+- 介面：沒有轉速計的風扇只顯示百分比；智慧功耗調節的說明依實際可調的裝置顯示；總覽加上「記憶體・儲存」卡，趨勢圖加上記憶體。
+- 命令列：`x1pro-dump`（唯讀）。設定頁加上 Minisforum EC 與 Ryzen SMU 控制開關。
+- **合併 v1.1.0 時的注意事項**：這個 commit 原本建立在 v1.0.0 上，推送前改接到 v1.1.0 後面，只有 README 衝突。雙風扇同步只會把 `DeviceKind.Laptop` 的風扇分成一組，X1 Pro 的 EC 是 `DeviceKind.Motherboard`，所以不受影響。`ControlFan` 裡兩個安全轉速分支也照新版慣例設定了 `own`（自身需求）。
+
+---
+
+## 4. Minisforum AI X1 Pro 硬體知識
+
+- 機器：Ryzen AI 9 HX 370（Strix Point）、主機板 F8BAC、BIOS 1.08、Radeon 890M ＋ RTX A500、兩條 DDR5 SODIMM（有 SPD 溫度）、兩顆 NVMe SSD。
+- EC 與 SMU 控制只對這個已知配置開放；BIOS 改版後簽章不符，就會自動拒絕寫入。
+
+### EC（PawnIO `LpcACPIEC` 模組，連接埠 0x62／0x66，互斥鎖 `Global\Access_EC`）
+
+| 位址 | 內容 |
+|---|---|
+| 0x09 | CPU 溫度（主風扇用它選段） |
+| 0x05 | 主機板溫度，推測是副風扇的選段來源（**未確認**） |
+| 0x04、0x06 | 未知 |
+| 0x10–0x27 | 主風扇八段表：每段 3 個位元組（轉速、升溫門檻、降溫門檻）；轉速在 0x10、0x13、…、0x25 |
+| 0x2F | CPU 風扇設定檔，簽章的一部分（0xB2） |
+| 0x30–0x3B | 副風扇四段表：轉速在 0x30、0x33、0x36、0x39 |
+
+- **主風扇**：BIOS 預設轉速 0/18/22/28/32/36/41/51 %，依 CPU 溫度從 0/25/45/54/66/80/87/96 °C 起分段（96 °C 以上也只有 51 %）。軟體只能調高：寫入值為 max(BIOS 預設, 保底值)。
+- **副風扇**：吹記憶體與 SSD。BIOS 預設 14/18/22/41 %；門檻（升／降）為 38/0、48/38、91/48、100/90。**四個轉速位元組必須一起寫**：只寫 0x30 的話，機器一熱就失效（X1Pro-FanControl 踩過）。最低 14 %。
+- **門檻就是簽章**：門檻溫度和已知值不同就拒絕寫入。執行中每 60 秒、以及睡眠喚醒後重新檢查。
+- **交還時**寫回 BIOS 預設。沒有轉速計可以讀。
+- **EC 與作業系統的競爭**：Windows 自己的 ACPI EC 驅動不使用 `Global\Access_EC`，交易偶爾會交錯，第一次實測時出現讀取逾時。處理方式：
+  - 每筆交易最多試 3 次，每次等候 30 ms
+  - 開始交易前先清掉殘留的回應
+  - 判定「被改掉」之前先重讀一次確認
+
+  在這台機器上，**每小時約 50 次重試屬於正常**，到目前沒有失敗。
+
+### SMU（PawnIO `RyzenSMU` 模組，互斥鎖 `Global\Access_PCI`）
+
+- MP1 信箱 0x3B10928／0x3B10978／0x3B10998。指令 0x14 STAPM、0x15 PPT Fast、0x16 PPT Slow。PM table 版本 0x5D0009。
+- BIOS 原值 54/71/60 W。開放範圍 15–75 W（75 W 是使用者自己在 UXTU 用過的值，更高沒有驗證過）。
+- 介面上合成一個瓦數 W：
+  - W 等於原本三者的最大值：用原值
+  - W 低於最大值：每個上限取 min(原值, W)
+  - W 高於最大值：三個都設成 W
+- 設定不會保存，睡眠或重開機後回到 BIOS 的值，引擎發現不符會重新套用。修改前先寫入 `recovery.json`。
+- 不要借用 LHM 的 RyzenSmu 類別：它使用 LHM 內部的鎖，`Computer.Close()` 之後就失效。
+
+### 記憶體溫度保護
+
+- 記憶體約 81 °C 開始降頻。
+- 副風扇的冷卻對象是記憶體與 SSD，安全轉速 60 %。
+- 自動模式也守 75 °C 的極限：到 75 °C 強制拉高副風扇，降到 72 °C 以下才放開。
+- 75／80 °C 發出警示。
+- 智慧模式的預設條件（平衡）：記憶體目標 60 °C、臨界 72 °C；SSD 目標 70 °C、臨界 82 °C。
+
+### 互斥鎖與 X1Pro-FanControl
+
+- `Global\FanCenter.HardwareControl`：FanCenter 的單一控制者鎖（圖形介面和命令列的 `fan-test`／`power-test` 不能同時跑）。
+- `Global\X1Pro-FanControl`：使用者另一個私人工具 X1Pro-FanControl（PowerShell 寫的副風扇溫控，沒有公開）的單一執行個體鎖。它在執行時，FanCenter 只監看、不控制。FanCenter 控制 EC 或 SMU 期間也持有這個鎖，讓對方啟動時自行結束。
+
+---
+
+## 5. 實機驗證紀錄
+
+| 日期 | 項目 | 結果 |
+|---|---|---|
+| 2026-12-09 | 副風扇 60 %，15 秒 | 使用者耳朵確認（測了兩次，第二次在 EC 重試修正之後） |
+| 2026-12-09 | CPU 功耗上限 60 W，15 秒 | 54/60/60 W，之後還原為 54/71/60 W |
+| 2026-12-09 | 主風扇保底 50 %，15 秒 | 28 % → 50 %，使用者耳朵確認；結束後寫回 BIOS 預設 |
+| 2026-12-09 | 測試後檢查 | 兩張表都是 BIOS 預設、簽章正常；SMU 54/71/60 W；沒有殘留的 `recovery.json` |
+| 2026-12-09 | 全部改成智慧模式後常駐執行 | 主風扇與副風扇都由 FanCenter 控制，沒有警告；換成 v1.1.0、v1.2.0 時都正常交還、再接手 |
+
+---
+
+## 6. 開發機部署現況（AI X1 Pro）
+
+- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`，目前是 v1.2.0 的官方 Release 檔案（SHA-256 `b9e8975548645a1e699529e3310fe649576699afd42e5fc48dbcddded5ca82d1`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
+- **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
+- **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
+  - 主風扇、副風扇：智慧模式，平衡設定檔
+  - CPU 功耗上限：智慧功耗調節
+- **X1Pro-FanControl**：它的登入排程已在 2026-12-09 依使用者要求刪除，由 FanCenter 取代。排程 XML 備份在使用者的家目錄，不在這個儲存庫。
+- **更新步驟**（v1.2.0 就是這樣裝的）：
+  1. `git fetch`；檢查新 commit 對硬體的影響（有沒有新的 EC／SMU 寫入、有沒有開啟 LHM Storage）
+  2. 在本機建置，跑完全部測試
+  3. `gh release download <tag> -R Cary5031/FanCenter -p FanCenter.exe -D <新的空資料夾>`
+  4. 比對 SHA-256，確認 ProductVersion 的 commit 正確
+  5. 執行 `"C:\Program Files\FanCenter\FanCenter.exe" --exit`，等行程結束
+  6. 把新的執行檔複製進去，再 `Start-ScheduledTask FanCenter`
+  7. 看事件記錄：兩個風扇都出現「取得風扇控制」，而且沒有警告
+
+---
+
+## 7. 測試技巧與踩過的坑
+
+- **唯讀確認狀態**：`fancenter x1pro-dump`。
+- **`fan-test`／`power-test`**：圖形介面執行中時無法使用（單一控制者鎖），要先 `--exit`，測完再重新啟動排程。
+- **`monitor` 的記錄層級**：只寫 Warning 層級的記錄，要加 `--verbose` 才會顯示；量測 EC 重試次數改看圖形介面的記錄（Info 層級）。
+- **截圖模式**（`--screenshot`）：會啟動另一個執行個體；常駐版執行中時，會被單一執行個體鎖擋下來。視窗高度會被限制在約 1100 px，看不到的部分要在等待期間用 UI Automation 的 ScrollPattern 捲動。
+- **操作執行中的常駐版**：
+  - 再執行一次 `FanCenter.exe`（不加參數），就會叫出它的視窗。
+  - 左側導覽的 RadioButton 沒有 Name，要找「子元素 TextBlock 是『風扇』」的那一個，再用 SelectionItemPattern 選取。
+  - 設定檔按鈕的 Name 是「靜音／平衡／效能」。
+  - 關閉視窗等於縮到系統匣，不會結束程式。
+- **截取視窗畫面**：用 `PrintWindow(hwnd, hdc, 2)`，搭配每個螢幕各自的 DPI 感知（`SetThreadDpiAwarenessContext(-4)`）。在 PowerShell 7 裡不要用 `Add-Type` 編譯含 System.Drawing 型別的 C#（會出現 CS0012）；只用 P/Invoke，System.Drawing 在執行時載入。
+- **總覽的「啟用智慧控溫」**：會把**所有**風扇切成智慧模式；「智慧功耗調節」有勾時，連功耗上限也一起切換。只想改單一風扇，要在風扇頁改。
+- **找 X1Pro-FanControl 的行程**：它是 `conhost --headless` 底下的 `pwsh`，用行程名稱找不到，要比對命令列。
+- `git` 出現「LF will be replaced by CRLF」警告是 autocrlf 造成的，不影響內容。
+
+---
+
+## 8. 未解決與待辦
+
+- 副風扇的選段溫度來源未確認（推測是 EC 0x05）。
+- 門檻溫度、0x2F、EC 指令 0xB1／0xB2 都沒有測試過；要測必須先取得使用者同意。
+- 智慧模式試用中：熱模型還在學習；閒置時副風扇 14 %，比 X1Pro-FanControl 的 30 % 安靜，記憶體接近 60 °C 才加速。
+- PawnIO.Setup 的儲存庫沒有標示授權（2026-12-09 確認），建議向作者 namazso 確認轉發條件。
+- 改成 .NET 10（需要使用者同意）。
+- GitHub 上的 `release-1.2.0`、`sensor-coverage` 分支都已併入 `main`，使用者要的話可以刪除。
