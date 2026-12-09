@@ -29,7 +29,7 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 | Windows Energy Meter（RAPL） | CPU 封裝等功耗 | — |
 | Windows 電源計畫 | 處理器效能提升模式 | CPU 加速策略（停用／高效率／標準／積極加速） |
 
-> LibreHardwareMonitor 0.9.x 需要 PawnIO 驅動才能讀取 CPU 核心溫度等低階資料。沒有 PawnIO 時，CPU 溫度改用其他來源（例如 MSI EC），CPU 功耗改由 RAPL 提供。
+> LibreHardwareMonitor 0.9.x 需要 PawnIO 驅動才能讀取 CPU 核心溫度等低階資料。FanCenter 內附 PawnIO 安裝程式（見「單一執行檔」）。沒有 PawnIO 時，CPU 溫度改用其他來源（例如 MSI EC），CPU 功耗改由 RAPL 提供。
 
 ---
 
@@ -49,6 +49,25 @@ dotnet test FanCenter.sln -c Release
 
 - 圖形介面：`src\FanCenter.App\bin\x64\Release\net9.0-windows\FanCenter.exe`
 - 命令列：`src\FanCenter.Cli\bin\x64\Release\net9.0-windows\fancenter.exe`
+
+### 單一執行檔
+
+```powershell
+dotnet publish src\FanCenter.App\FanCenter.App.csproj -c Release -p:PublishProfile=SingleFile
+```
+
+輸出 `publish\win-x64\FanCenter.exe`（約 71 MB），內含 .NET 執行環境、所有相依元件與 PawnIO 驅動安裝程式，複製到其他 Windows 10／11 x64 電腦即可執行，不需另外安裝任何程式。第一次執行時，WPF 的原生元件會解壓到 `%TEMP%\.net\FanCenter\`。
+
+**PawnIO 已內附。** PawnIO 是核心驅動程式，必須註冊為系統服務才能使用，所以無法直接從執行檔載入；FanCenter 內附官方 PawnIO 2.2.0 安裝程式，在沒有 PawnIO 的電腦上：
+
+- 第一次啟動時詢問是否安裝；選「否」之後不再詢問。
+- 設定頁「硬體來源」的 PawnIO 列顯示安裝狀態，未安裝時可按「安裝 PawnIO」。
+
+安裝前會先比對安裝程式的 SHA-256，再以靜默模式執行；完成後提示重新啟動 FanCenter（少數情況需要重新開機）。不安裝 PawnIO 時 FanCenter 仍可執行，只是讀不到 CPU 核心溫度（改用筆電 EC 等來源）與主機板 Super I/O 風扇；NVIDIA 顯示卡、NVML 功耗上限、MSI 筆電 EC、RAPL 功耗不受影響。
+
+PawnIO 以 GPL-2.0（含例外條款）授權，來源、版本與雜湊值記在 `src\FanCenter.App\ThirdParty\PawnIO\README.md`。公開散布含 PawnIO 的執行檔前，請先確認符合其授權條件。
+
+唯一仍需電腦本身提供的是 NVIDIA 顯示驅動程式（提供 NVML 與 NVAPI），這是一般安裝顯示卡時就有的。
 
 第一次啟動**不會改變任何硬體設定**：所有風扇維持「自動」（由硬體／驅動控制），功耗上限與效能模式都是「不管理」，MSI EC 控制關閉。要開始控溫，在總覽按「啟用智慧控溫」，或到風扇頁逐一設定。
 
@@ -175,6 +194,7 @@ msi-dump [--full]            傾印 MSI 筆電 EC 診斷資訊（唯讀）
 |---|---|
 | `--minimized` | 啟動後直接縮到系統匣 |
 | `--exit` | 通知執行中的 FanCenter 正常結束（交還風扇、還原功耗與 EC 設定），本身不啟動；適合遠端或排程重新啟動 |
+| `--wait-pid 編號` | 先等待指定的行程結束（最多 30 秒）再啟動；安裝 PawnIO 後的重新啟動會用到 |
 | `--simulate`（`--sim`） | 使用模擬硬體（RTX 3090 級 GPU、16 核 CPU、主機板與機殼風扇），不碰真實硬體 |
 | `--timescale 20` | 模擬加速倍率（0.1–200） |
 | `--sim-offset 秒` | 從負載腳本的某個時間點開始 |

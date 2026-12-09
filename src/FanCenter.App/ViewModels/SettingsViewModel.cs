@@ -52,6 +52,19 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     [ObservableProperty]
     private bool _restartNeeded;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallPawnIo))]
+    [NotifyCanExecuteChangedFor(nameof(InstallPawnIoCommand))]
+    private bool _pawnIoInstalled;
+
+    [ObservableProperty]
+    private string _pawnIoStatus = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallPawnIo))]
+    [NotifyCanExecuteChangedFor(nameof(InstallPawnIoCommand))]
+    private bool _pawnIoBusy;
+
     public SettingsViewModel(AppHost host)
     {
         _host = host;
@@ -74,8 +87,14 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
             _loading = true;
             Autostart = Infrastructure.Autostart.IsEnabled();
             _loading = false;
+            RefreshPawnIo();
         }
     }
+
+    /// <summary>實體硬體模式才顯示 PawnIO 驅動列。</summary>
+    public bool ShowPawnIo => !_host.Simulated;
+
+    public bool CanInstallPawnIo => ShowPawnIo && !PawnIoInstalled && !PawnIoBusy && PawnIoSetup.IsBundled;
 
     public ObservableCollection<ProviderRowViewModel> Providers { get; } = new();
 
@@ -148,6 +167,62 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
         {
             _host.Engine.ResetLearning();
         }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanInstallPawnIo))]
+    private async Task InstallPawnIo()
+    {
+        PawnIoBusy = true;
+        PawnIoStatus = $"正在安裝內附的 PawnIO {PawnIoSetup.BundledVersion}…";
+        var result = await Task.Run(PawnIoSetup.Install);
+        PawnIoBusy = false;
+        RefreshPawnIo();
+        if (result.Ok)
+        {
+            _host.Log.Info(result.Message);
+        }
+        else
+        {
+            _host.Log.Warn(result.Message);
+            MessageBox.Show(result.Message, "FanCenter", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        if (result.RebootRequired)
+        {
+            MessageBox.Show(result.Message + "。", "FanCenter", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            "PawnIO 已安裝。\n重新啟動 FanCenter 後才會讀取 CPU 核心溫度與主機板風扇，要現在重新啟動嗎？",
+            "FanCenter",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (answer == MessageBoxResult.Yes)
+        {
+            Restart();
+        }
+    }
+
+    /// <summary>啟動新的 FanCenter（等這個行程結束後才接手硬體），再結束目前的程式。</summary>
+    private void Restart()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, $"--wait-pid {Environment.ProcessId}") { UseShellExecute = false });
+            ExitRequested?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _host.Log.Warn("重新啟動 FanCenter 失敗，請手動重新啟動", ex);
+        }
+    }
+
+    private void RefreshPawnIo()
+    {
+        PawnIoInstalled = PawnIoSetup.IsInstalled;
+        PawnIoStatus = PawnIoSetup.StatusText;
     }
 
     [RelayCommand]

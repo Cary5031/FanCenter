@@ -14,4 +14,8 @@
     <Deterministic>true</Deterministic>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
+  <!-- Release：除錯符號內嵌在 dll／exe 中（單一執行檔發佈不會多出 .pdb，日誌裡的例外仍有行號） -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
 </Project>

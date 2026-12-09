@@ -63,6 +63,9 @@ public sealed class AppConfig
 
     public bool StartMinimized { get; set; }
 
+    /// <summary>使用者在啟動時選擇不安裝 PawnIO：之後不再詢問（仍可在設定頁安裝）。</summary>
+    public bool PawnIoPromptDismissed { get; set; }
+
     /// <summary>停止輪詢的裝置 Id（例如筆電獨顯，避免把它喚醒）。</summary>
     public List<string> DisabledDevices { get; set; } = new();
 

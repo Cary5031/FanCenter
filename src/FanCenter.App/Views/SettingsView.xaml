@@ -90,6 +90,7 @@
             <!-- ═══════════ 右欄 ═══════════ -->
             <StackPanel Grid.Column="2">
                 <c:HudPanel Header="硬體來源" Code="PROVIDERS" Margin="0,0,0,16">
+                    <StackPanel>
                     <ItemsControl ItemsSource="{Binding Providers}" Focusable="False">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -107,6 +108,29 @@
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
+
+                    <!-- PawnIO 驅動：FanCenter 內附安裝程式，不需另外下載 -->
+                    <StackPanel Visibility="{Binding ShowPawnIo, Converter={StaticResource Visible}}">
+                        <Rectangle Style="{StaticResource Divider}" Margin="0,2,0,12" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="PawnIO 驅動" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding PawnIoStatus}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <c:Chip Grid.Column="1" Content="已安裝" Tone="Teal" VerticalAlignment="Top" Margin="10,0,0,0"
+                                    Visibility="{Binding PawnIoInstalled, Converter={StaticResource Visible}}" />
+                            <Button Grid.Column="1" Content="安裝 PawnIO" Command="{Binding InstallPawnIoCommand}" VerticalAlignment="Top" Margin="10,0,0,0" Padding="12,4" FontSize="12"
+                                    Visibility="{Binding CanInstallPawnIo, Converter={StaticResource Visible}}" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="0,6,0,0"
+                                   Text="FanCenter 內附官方數位簽章的安裝程式，安裝時不需網路；LibreHardwareMonitor 透過它讀取 CPU 與主機板的低階感測器。"
+                                   Visibility="{Binding CanInstallPawnIo, Converter={StaticResource Visible}}" />
+                    </StackPanel>
+                    </StackPanel>
                 </c:HudPanel>
 
                 <c:HudPanel Header="資料與程式" Code="DATA" Margin="0,0,0,16">

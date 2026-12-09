@@ -6,7 +6,8 @@ namespace FanCenter.App.Infrastructure;
 /// 命令列參數：
 /// <c>--simulate</c> 模擬硬體、<c>--timescale 20</c> 模擬加速、<c>--sim-offset 秒</c> 從腳本某處開始、
 /// <c>--minimized</c> 啟動到系統匣、<c>--screenshot 路徑 --page overview|fans|power|sensors|settings|all --delay 秒</c> 自動截圖後結束、
-/// <c>--exit</c> 通知執行中的 FanCenter 正常結束（交還風扇、還原設定）。
+/// <c>--exit</c> 通知執行中的 FanCenter 正常結束（交還風扇、還原設定）、
+/// <c>--wait-pid 行程編號</c> 等該行程結束後再啟動（重新啟動用）。
 /// </summary>
 public sealed class AppOptions
 {
@@ -14,6 +15,9 @@ public sealed class AppOptions
 
     /// <summary>要求執行中的實例正常結束，本身不啟動。</summary>
     public bool Exit { get; private init; }
+
+    /// <summary>重新啟動用：先等這個行程結束再啟動（<c>--wait-pid 行程編號</c>）。</summary>
+    public int? WaitPid { get; private init; }
 
     public double TimeScale { get; private init; } = 1;
 
@@ -43,6 +47,7 @@ public sealed class AppOptions
         bool simulate = false, minimized = false, exit = false;
         double timeScale = 1, offset = 0, delay = 6;
         string? screenshot = null, fan = null;
+        int? waitPid = null;
         var page = "overview";
         int width = 1440, height = 900;
         for (var i = 0; i < args.Count; i++)
@@ -64,6 +69,9 @@ public sealed class AppOptions
                     break;
                 case "--exit":
                     exit = true;
+                    break;
+                case "--wait-pid":
+                    waitPid = int.TryParse(Next(ref i), out var pid) ? pid : null;
                     break;
                 case "--screenshot":
                     screenshot = Next(ref i);
@@ -95,6 +103,7 @@ public sealed class AppOptions
         {
             Simulate = simulate,
             Exit = exit,
+            WaitPid = waitPid,
             TimeScale = simulate ? timeScale : 1,
             SimOffset = offset,
             Minimized = minimized && screenshot is null,

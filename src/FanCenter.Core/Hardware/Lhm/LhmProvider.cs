@@ -76,7 +76,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         var cpus = _bindings.Where(b => b.Hardware.HardwareType == HardwareType.Cpu).ToList();
         if (cpus.Count > 0 && !cpus.Any(b => b.Sensors.Any(p => p.Dst.Kind == SensorKind.Temperature && p.Dst.Value is not null)))
         {
-            _status += "；讀不到 CPU 溫度（通常是未安裝 PawnIO 驅動），CPU 溫度改用筆電 EC 等其他來源";
+            _status += "；讀不到 CPU 溫度（通常是未安裝 PawnIO 驅動，可在下方安裝），CPU 溫度改用筆電 EC 等其他來源";
         }
 
         if (_watchDisplay)

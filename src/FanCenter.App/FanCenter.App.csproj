@@ -30,4 +30,9 @@
     <Resource Include="Assets\fancenter.ico" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- PawnIO 官方安裝程式（未修改）：偵測到未安裝時由 FanCenter 代為安裝，不需另外下載。授權見 ThirdParty\PawnIO\README.md -->
+    <EmbeddedResource Include="ThirdParty\PawnIO\PawnIO_setup.exe" LogicalName="PawnIO_setup.exe" />
+  </ItemGroup>
+
 </Project>

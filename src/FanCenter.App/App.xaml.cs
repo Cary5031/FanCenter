@@ -31,6 +31,11 @@ public partial class App : Application
         base.OnStartup(e);
         var options = AppOptions.Parse(e.Args);
 
+        if (options.WaitPid is int waitPid)
+        {
+            WaitForExit(waitPid);
+        }
+
         var instanceName = options.Simulate ? "FanCenter.App.Simulation" : "FanCenter.App";
         if (options.Exit)
         {
@@ -63,10 +68,24 @@ public partial class App : Application
             }
         }
 
+        // 必須在開啟硬體（LibreHardwareMonitor）之前安裝，這次啟動就能用上
+        var pawnIo = OfferPawnIo(options);
+
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += (_, args) => _host?.Log.Error("未處理的例外", args.ExceptionObject as Exception);
 
         _host = new AppHost(options, Dispatcher);
+        if (pawnIo is not null)
+        {
+            if (pawnIo.Ok)
+            {
+                _host.Log.Info(pawnIo.Message);
+            }
+            else
+            {
+                _host.Log.Warn(pawnIo.Message);
+            }
+        }
         _viewModel = new MainViewModel(_host, options);
         _viewModel.Settings.ExitRequested += ExitApp;
         _viewModel.Refreshed += OnRefreshed;
@@ -102,6 +121,72 @@ public partial class App : Application
         if (options.ScreenshotPath is not null)
         {
             _ = RunScreenshotsAsync(options);
+        }
+    }
+
+    /// <summary>
+    /// 在沒有 PawnIO 的電腦上第一次啟動：詢問是否安裝內附的驅動。選「否」之後不再詢問（設定頁仍可安裝）。
+    /// </summary>
+    private static PawnIoSetup.Result? OfferPawnIo(AppOptions options)
+    {
+        if (options.Simulate || options.ScreenshotPath is not null || !PawnIoSetup.IsBundled || PawnIoSetup.IsInstalled)
+        {
+            return null;
+        }
+
+        var store = new ConfigStore(ConfigStore.DefaultDirectory);
+        var config = store.Load();
+        if (config.PawnIoPromptDismissed)
+        {
+            return null;
+        }
+
+        var answer = MessageBox.Show(
+            "這台電腦尚未安裝 PawnIO 驅動程式。\n\n"
+            + "FanCenter 需要它才能讀取 CPU 核心溫度，以及桌機主機板（Super I/O）的風扇。"
+            + $"FanCenter 已內附官方數位簽章的 PawnIO {PawnIoSetup.BundledVersion} 安裝程式，安裝只需幾秒鐘，不需要網路。\n\n"
+            + "要現在安裝嗎？\n\n"
+            + "選「否」之後不再詢問，仍可在「設定 › 硬體來源」安裝。沒有 PawnIO 時，顯示卡、NVIDIA 功耗上限與筆電 EC 仍可正常使用。",
+            "FanCenter",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes)
+        {
+            config.PawnIoPromptDismissed = true;
+            try
+            {
+                store.Save(config);
+            }
+            catch (IOException)
+            {
+            }
+
+            return null;
+        }
+
+        var result = PawnIoSetup.Install();
+        if (!result.Ok || result.RebootRequired)
+        {
+            MessageBox.Show(result.Message, "FanCenter", MessageBoxButton.OK, result.Ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+
+        return result;
+    }
+
+    /// <summary>重新啟動時等舊的行程結束（它會先交還風扇並釋放單一實例鎖）。</summary>
+    private static void WaitForExit(int pid)
+    {
+        try
+        {
+            using var previous = System.Diagnostics.Process.GetProcessById(pid);
+            previous.WaitForExit(TimeSpan.FromSeconds(30));
+        }
+        catch (ArgumentException)
+        {
+            // 已經結束
+        }
+        catch (InvalidOperationException)
+        {
         }
     }
 
