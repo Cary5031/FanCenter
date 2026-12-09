@@ -35,6 +35,12 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     private bool _enableMsiEcControl;
 
     [ObservableProperty]
+    private bool _enableMinisforumEcControl = true;
+
+    [ObservableProperty]
+    private bool _enableRyzenSmuControl = true;
+
+    [ObservableProperty]
     private bool _minimizeToTray = true;
 
     [ObservableProperty]
@@ -132,6 +138,26 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
         }
 
         Edit(c => c.EnableMsiEcControl = value);
+    }
+
+    partial void OnEnableMinisforumEcControlChanged(bool value)
+    {
+        if (!_loading)
+        {
+            RestartNeeded = true;
+        }
+
+        Edit(c => c.EnableMinisforumEcControl = value);
+    }
+
+    partial void OnEnableRyzenSmuControlChanged(bool value)
+    {
+        if (!_loading)
+        {
+            RestartNeeded = true;
+        }
+
+        Edit(c => c.EnableRyzenSmuControl = value);
     }
 
     partial void OnMinimizeToTrayChanged(bool value) => Edit(c => c.MinimizeToTray = value);
@@ -280,6 +306,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
             LearningEnabled = config.LearningEnabled;
             RestorePowerOnExit = config.RestorePowerOnExit;
             EnableMsiEcControl = config.EnableMsiEcControl;
+            EnableMinisforumEcControl = config.EnableMinisforumEcControl;
+            EnableRyzenSmuControl = config.EnableRyzenSmuControl;
             MinimizeToTray = config.MinimizeToTray;
             StartMinimized = config.StartMinimized;
         }

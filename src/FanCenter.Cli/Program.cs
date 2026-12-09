@@ -22,6 +22,7 @@ try
         "power-test" => Commands.PowerTest(options),
         "restore" => Commands.Restore(options),
         "msi-dump" => Commands.MsiDump(options),
+        "x1pro-dump" => Commands.X1ProDump(options),
         _ => Commands.Unknown(args[0]),
     };
 }

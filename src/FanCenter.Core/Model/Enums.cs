@@ -53,6 +53,9 @@ public enum SensorRole
 
     /// <summary>GPU 的 PnP 電源狀態（0＝D0 運作 … 3＝D3 休眠），讀取不會喚醒裝置。</summary>
     GpuPowerState,
+
+    /// <summary>記憶體模組（DIMM／SODIMM）上的溫度感測器（DDR5 SPD Hub、DDR4 TSOD）。</summary>
+    MemoryModuleTemperature,
 }
 
 public static class SensorUnits
@@ -91,6 +94,7 @@ public static class SensorRoleNames
         SensorRole.SystemTemperature => "系統溫度",
         SensorRole.StorageTemperature => "儲存裝置",
         SensorRole.GpuPowerState => "電源狀態",
+        SensorRole.MemoryModuleTemperature => "記憶體模組",
         _ => "",
     };
 }

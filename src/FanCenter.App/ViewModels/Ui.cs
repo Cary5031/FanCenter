@@ -31,6 +31,8 @@ public static class Ui
     public static readonly Color CoreColor = Color.FromRgb(0x00, 0xE5, 0xFF);
     public static readonly Color CpuColor = Color.FromRgb(0x00, 0xFF, 0xC6);
     public static readonly Color SystemColor = Color.FromRgb(0x5A, 0xB4, 0xFF);
+    public static readonly Color ModuleColor = Color.FromRgb(0xF4, 0x72, 0xD0);
+    public static readonly Color StorageColor = Color.FromRgb(0xA3, 0xE6, 0x35);
     public static readonly Color DutyColor = Color.FromRgb(0xC9, 0xDD, 0xEE);
     public static readonly Color DemandColor = Color.FromRgb(0x00, 0xFF, 0xC6);
     public static readonly Color PowerColor = Color.FromRgb(0xFF, 0xB5, 0x47);
@@ -79,6 +81,8 @@ public static class Ui
         SensorRole.GpuCoreTemperature => CoreColor,
         SensorRole.CpuTemperature => CpuColor,
         SensorRole.SystemTemperature => SystemColor,
+        SensorRole.MemoryModuleTemperature => ModuleColor,
+        SensorRole.StorageTemperature => StorageColor,
         _ => Color.FromRgb(0x7F, 0xD8, 0xFF),
     };
 
@@ -88,6 +92,8 @@ public static class Ui
         SensorRole.GpuMemoryTemperature => "記憶體接面",
         SensorRole.GpuCoreTemperature => "核心",
         SensorRole.CpuTemperature => "CPU",
+        SensorRole.MemoryModuleTemperature => "記憶體",
+        SensorRole.StorageTemperature => "SSD",
         _ => SensorRoleNames.Of(role),
     };
 
@@ -119,12 +125,22 @@ public static class Ui
             }
         }
 
+        // APU 名稱後面的內顯（Ryzen AI 9 HX 370 w/ Radeon 890M、Ryzen 7 5800H with Radeon Graphics）：內顯有自己的卡片
+        foreach (var marker in new[] { " w/ Radeon", " with Radeon" })
+        {
+            var at = s.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at > 4)
+            {
+                s = s[..at];
+            }
+        }
+
         return s.Trim();
     }
 
     /// <summary>
-    /// 裝置的顯示順序（總覽、感測器頁一致）：GPU → CPU → 筆電 → 主機板 → 散熱器 → 儲存；
-    /// 同類中 FanCenter 能實際控制的（風扇、功耗上限）在前，其次是有記憶體溫度的卡，其餘維持偵測順序。
+    /// 裝置的顯示順序（總覽、感測器頁一致）：GPU → CPU → 筆電 → 主機板 → 散熱器 → 記憶體 → 儲存；
+    /// 同類中 FanCenter 能實際控制的（風扇、功耗上限）在前，其次是有記憶體溫度的卡（記憶體類則是有溫度感測器的模組），其餘維持偵測順序。
     /// </summary>
     public static IEnumerable<DeviceInfo> DisplayOrder(IEnumerable<DeviceInfo> devices) => devices
         .OrderBy(d => d.Kind switch
@@ -134,12 +150,13 @@ public static class Ui
             DeviceKind.Laptop => 2,
             DeviceKind.Motherboard => 3,
             DeviceKind.Cooler => 4,
-            DeviceKind.Storage => 5,
-            _ => 6,
+            DeviceKind.Memory => 5,
+            DeviceKind.Storage => 6,
+            _ => 7,
         })
         .ThenByDescending(d => d.Fans.Any(f => f.CanControl))
         .ThenByDescending(d => d.PowerLimits.Any(p => p.CanControl))
-        .ThenByDescending(d => d.Role(SensorRole.GpuMemoryTemperature) is not null);
+        .ThenByDescending(d => d.Role(SensorRole.GpuMemoryTemperature) is not null || d.Role(SensorRole.MemoryModuleTemperature) is not null);
 
     public static string KindCode(DeviceKind kind) => kind switch
     {

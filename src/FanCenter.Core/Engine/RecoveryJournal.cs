@@ -19,7 +19,13 @@ public sealed class RecoveryState
 
     public MsiRecoveryState? Msi { get; set; }
 
-    public bool IsEmpty => OwnedFans.Count == 0 && PowerLimitRestore.Count == 0 && PowerModeRestore.Count == 0 && Msi is null;
+    /// <summary>
+    /// Ryzen SMU 的 CPU 功耗上限在 FanCenter 第一次修改前的三個值（W：STAPM、Fast、Slow）。
+    /// 一個功耗通道背後有三個上限，<see cref="PowerLimitRestore"/> 只記得代表值，當機後要靠這裡還原各自的原值。
+    /// </summary>
+    public double[]? SmuLimits { get; set; }
+
+    public bool IsEmpty => OwnedFans.Count == 0 && PowerLimitRestore.Count == 0 && PowerModeRestore.Count == 0 && Msi is null && SmuLimits is null;
 }
 
 public sealed class RecoveryJournal
@@ -72,6 +78,7 @@ public sealed class RecoveryJournal
             _current.PowerLimitRestore.Clear();
             _current.PowerModeRestore.Clear();
             _current.Msi = null;
+            _current.SmuLimits = null;
             Persist();
         }
     }

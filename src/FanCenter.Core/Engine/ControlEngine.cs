@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 using FanCenter.Core.Config;
 using FanCenter.Core.Control;
 using FanCenter.Core.Diagnostics;
@@ -49,6 +50,16 @@ public sealed class ControlEngine : IDisposable
         SensorRole.GpuMemoryTemperature,
         SensorRole.GpuCoreTemperature,
     };
+
+    private static readonly SensorRole[] CpuRoles = { SensorRole.CpuTemperature };
+
+    /// <summary>
+    /// 記憶體模組溫度警示門檻。一般 DDR5 模組約 80–85°C 開始節流（AI X1 Pro 的 SODIMM 實測約 81°C，
+    /// 頻寬與 LLM 解碼速度減半）；75°C 也是副風扇強制全速的極限。
+    /// </summary>
+    public const double MemoryWarnTemperature = 75;
+
+    public const double MemoryCriticalTemperature = 80;
 
     private readonly HardwareHub _hub;
     private readonly ModelStore _models;
@@ -128,7 +139,9 @@ public sealed class ControlEngine : IDisposable
     /// <summary>在引擎執行緒上修改設定（可存取硬體結構），完成後觸發 <see cref="ConfigChanged"/>。</summary>
     public void UpdateConfig(Action<AppConfig, HardwareRegistry> mutate) => Enqueue(() =>
     {
+        var before = _config.Clone();
         mutate(_config, _hub.Registry);
+        MarkUserEdits(before, _config);
         OnConfigChanged();
     });
 
@@ -138,6 +151,7 @@ public sealed class ControlEngine : IDisposable
         var copy = config.Clone();
         Enqueue(() =>
         {
+            MarkUserEdits(_config, copy);
             _config = copy;
             OnConfigChanged();
         });
@@ -317,6 +331,7 @@ public sealed class ControlEngine : IDisposable
             {
                 s.PowerLimitRestore.Clear();
                 s.PowerModeRestore.Clear();
+                s.SmuLimits = null;
             });
         }
 
@@ -461,8 +476,20 @@ public sealed class ControlEngine : IDisposable
 
         foreach (var fan in _hub.Fans)
         {
-            if (!fan.CanControl || _config.Fans.GetValueOrDefault(fan.Id) is not { } fc || fc.Mode == FanControlMode.Auto)
+            if (!fan.CanControl)
             {
+                continue;
+            }
+
+            var fc = _config.Fans.GetValueOrDefault(fan.Id);
+            if (fc is null || fc.Mode == FanControlMode.Auto)
+            {
+                // 自動模式下仍由引擎守極限溫度的風扇（見 FailsafePercent）：螢幕關閉時也要維持新鮮資料
+                if (fan.FailsafePercent is not null)
+                {
+                    used.UnionWith(GuardSensors(fan, fc ?? new FanConfig()));
+                }
+
                 continue;
             }
 
@@ -489,7 +516,9 @@ public sealed class ControlEngine : IDisposable
         {
             if (_config.PowerLimits.GetValueOrDefault(channel.Id) is { Mode: not PowerLimitMode.Unmanaged })
             {
-                used.UnionWith(channel.Device.Sensors.Where(s => GpuRoles.Contains(s.Role) || s.Role == SensorRole.GpuPower));
+                var roles = GovernedRoles(channel.Device);
+                var powerRole = PowerRole(channel.Device);
+                used.UnionWith(channel.Device.Sensors.Where(s => roles.Contains(s.Role) || s.Role == powerRole));
             }
         }
 
@@ -517,13 +546,29 @@ public sealed class ControlEngine : IDisposable
 
         if (!fan.CanControl)
         {
+            // 執行中失去控制權（例如另一套溫控程式啟動、EC 配置被改）：放掉擁有權，provider 自己決定要不要寫回
+            ReleaseFan(rt, force: false);
             rt.LastMode = mode;
-            rt.Status = "僅監控（此風扇不支援軟體控制）";
+            rt.Status = fan.ReadOnlyReason is { } why ? $"僅監控：{why}" : "僅監控（此風扇不支援軟體控制）";
             return;
         }
 
         if (fc is null || mode == FanControlMode.Auto || !fan.Device.PollingEnabled || now < _failSafeUntil)
         {
+            // 硬體自動控制顧不到的溫度（例如 EC 副風扇的 BIOS 表不看記憶體溫度）：到達極限時仍暫時接手全速
+            if (mode == FanControlMode.Auto && fan.FailsafePercent is not null && fan.Device.PollingEnabled && now >= _failSafeUntil
+                && CheckHardLimit(rt, GuardSensors(fan, fc ?? new FanConfig()), now, freshAge) is string guard)
+            {
+                var full = Math.Max(fan.AllowsZero ? 0 : fan.MinPercent, fan.MaxPercent);
+                rt.LastMode = null; // 解除後交還硬體；之後切到其他模式時重新同步
+                rt.Emergency = true;
+                rt.Demand = full;
+                rt.Status = $"⚠ 溫度極限保護（自動模式）：{guard} → 全速";
+                rt.Shaper.Sync(full);
+                WriteFan(rt, ToHardware(fan, full), now);
+                return;
+            }
+
             ReleaseFan(rt, force: false);
             rt.LastMode = mode;
             rt.Status = now < _failSafeUntil ? "安全模式：已交還硬體控制"
@@ -559,8 +604,8 @@ public sealed class ControlEngine : IDisposable
             lo = HeatLoadFloor(lo, hi);
         }
 
-        // 智慧功耗調節正在壓低這張卡的功耗時，風扇維持在上限：先把效能恢復，再談降噪音
-        if (mode == FanControlMode.Smart && IsPowerThrottled(fan.Device))
+        // 智慧功耗調節正在壓低這顆風扇負責的裝置的功耗時，風扇維持在上限：先把效能恢復，再談降噪音
+        if (mode == FanControlMode.Smart && IsPowerThrottled(fan))
         {
             lo = hi;
         }
@@ -600,6 +645,12 @@ public sealed class ControlEngine : IDisposable
                     own = target;
                     status = $"曲線：{ConfigFactory.LabelFor(sensor!)} {temperature:0.0}°C → {target:0}%";
                 }
+                else if (sensor is not null && fan.FailsafePercent is double safe)
+                {
+                    target = Math.Clamp(safe, hwMin, hwMax);
+                    own = target;
+                    status = $"曲線：溫度感測器沒有資料 → 安全轉速 {target:0}%";
+                }
                 else
                 {
                     status = sensor is null ? "曲線：尚未選擇溫度感測器 → 交還硬體" : "曲線：溫度感測器沒有資料 → 交還硬體";
@@ -623,7 +674,14 @@ public sealed class ControlEngine : IDisposable
 
                 var output = rt.Smart.Compute(BuildSmartInput(fan, fc, rt, dt, now, freshAge, lo, hi, follow ?? 0));
                 rt.LastSmart = output;
-                if (output.AllStale)
+                if (output.AllStale && fan.FailsafePercent is double safe)
+                {
+                    // 硬體自己的自動控制不可靠的風扇：讀不到溫度時用安全轉速，不交還硬體
+                    target = Math.Clamp(safe, hwMin, hwMax);
+                    own = target;
+                    status = $"智慧控溫：溫度感測器沒有資料 → 安全轉速 {target:0}%";
+                }
+                else if (output.AllStale)
                 {
                     status = "智慧控溫：溫度感測器沒有資料 → 交還硬體";
                 }
@@ -708,8 +766,9 @@ public sealed class ControlEngine : IDisposable
             });
         }
 
-        // 模型學習要用「風扇實際收到的值」（含硬體最低轉速的截斷）
+        // 模型學習要用「風扇實際收到的值」（含硬體最低轉速的截斷；指令只是下限的通道再取硬體實際用的值）
         var applied = rt.Shaper.Current is double current ? ToHardware(fan, current) : fan.LastCommandedPercent ?? lo;
+        applied = fan.EffectivePercent(applied) ?? applied;
         return new SmartInput
         {
             Dt = dt,
@@ -724,11 +783,17 @@ public sealed class ControlEngine : IDisposable
         };
     }
 
-    /// <summary>此風扇要守護的溫度：所在裝置上有硬體極限的感測器＋設定中引用的感測器。</summary>
+    /// <summary>
+    /// 此風扇要守護的溫度：有硬體極限、而且是這顆風扇負責的感測器（有宣告冷卻角色的風扇看角色，
+    /// 例如 EC 副風扇顧所有記憶體模組；其餘看所在裝置）＋設定中引用的感測器。
+    /// </summary>
     private IEnumerable<Sensor> GuardSensors(IFanChannel fan, FanConfig fc)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sensor in fan.Device.Sensors)
+        var owned = fan.CoolingRoles is { Count: > 0 } roles
+            ? _hub.Sensors.Where(s => roles.Contains(s.Role) && s.Device.PollingEnabled)
+            : fan.Device.Sensors;
+        foreach (var sensor in owned)
         {
             if (double.IsFinite(SmartTuningTable.HardLimit(sensor.Role)) && seen.Add(sensor.Id))
             {
@@ -1089,7 +1154,7 @@ public sealed class ControlEngine : IDisposable
 
         if (!channel.CanControl)
         {
-            rt.Status = "此裝置不支援調整功耗上限";
+            rt.Status = channel.ReadOnlyReason ?? "此裝置不支援調整功耗上限";
             return;
         }
 
@@ -1142,7 +1207,9 @@ public sealed class ControlEngine : IDisposable
         var channel = rt.Channel;
         watts = Math.Round(Math.Clamp(watts, channel.MinWatts, channel.MaxWatts));
         var reference = channel.CurrentLimitWatts ?? rt.Commanded;
-        if (reference is double r && Math.Abs(r - watts) < 1)
+
+        // 一個通道背後有多個上限時（CPU 的 STAPM／Fast／Slow）由通道自己判斷是否全部相符
+        if (channel.IsAt(watts) ?? (reference is double r && Math.Abs(r - watts) < 1))
         {
             if (rt.Owned)
             {
@@ -1194,7 +1261,7 @@ public sealed class ControlEngine : IDisposable
         {
             if (channel.CanControl)
             {
-                channel.SetLimit(rt.RestoreWatts);
+                channel.Restore(rt.RestoreWatts);
                 _log.Info($"{channel.Name} 已還原為 {rt.RestoreWatts:0} W");
             }
 
@@ -1210,12 +1277,33 @@ public sealed class ControlEngine : IDisposable
         }
     }
 
-    /// <summary>功耗調節要守的溫度：同一裝置上智慧控溫風扇的 GPU 條件；沒有就用預設目標。</summary>
+    /// <summary>功耗上限所在裝置要守的溫度角色。</summary>
+    private static SensorRole[] GovernedRoles(Device device) => device.Kind switch
+    {
+        DeviceKind.Gpu => GpuRoles,
+        DeviceKind.Cpu => CpuRoles,
+        _ => Array.Empty<SensorRole>(),
+    };
+
+    private static SensorRole PowerRole(Device device) => device.Kind == DeviceKind.Cpu ? SensorRole.CpuPower : SensorRole.GpuPower;
+
+    /// <summary>
+    /// 負責冷卻某個裝置的風扇：裝置本身的風扇，加上冷卻角色涵蓋該裝置溫度的風扇
+    /// （例如 AI X1 Pro 的 CPU 風扇在 EC〔主機板裝置〕上，但負責 CPU 裝置的溫度）。
+    /// </summary>
+    private IEnumerable<IFanChannel> CoolingFans(Device device)
+    {
+        var roles = GovernedRoles(device);
+        return _hub.Fans.Where(f => f.Device == device || (f.CoolingRoles is { } cooling && cooling.Any(roles.Contains)));
+    }
+
+    /// <summary>功耗調節要守的溫度：負責這個裝置的智慧控溫風扇裡、屬於這個裝置的溫度條件；沒有就用預設目標。</summary>
     private List<GovernorConstraint> GovernorConstraints(Device device, DateTime now, TimeSpan freshAge)
     {
         var list = new List<GovernorConstraint>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var fan in device.Fans)
+        var roles = GovernedRoles(device);
+        foreach (var fan in CoolingFans(device))
         {
             if (_config.Fans.GetValueOrDefault(fan.Id) is not { Mode: FanControlMode.Smart } fc || !fan.CanControl)
             {
@@ -1225,7 +1313,9 @@ public sealed class ControlEngine : IDisposable
             foreach (var c in fc.Smart.Constraints)
             {
                 var sensor = _hub.FindSensor(c.SensorId);
-                if (!c.Enabled || sensor is null || sensor.Device != device || !GpuRoles.Contains(c.Role) || !seen.Add(sensor.Id))
+
+                // GPU 只看自己裝置上的溫度；CPU 溫度可能來自 EC（在主機板裝置上），角色相符即可
+                if (!c.Enabled || sensor is null || !roles.Contains(c.Role) || (device.Kind == DeviceKind.Gpu && sensor.Device != device) || !seen.Add(sensor.Id))
                 {
                     continue;
                 }
@@ -1236,7 +1326,7 @@ public sealed class ControlEngine : IDisposable
 
         if (list.Count == 0)
         {
-            foreach (var role in GpuRoles)
+            foreach (var role in roles)
             {
                 if (device.FindByRole(role) is not { } sensor)
                 {
@@ -1254,7 +1344,7 @@ public sealed class ControlEngine : IDisposable
     /// <summary>風扇是否已無法再為這些溫度加速（全部風扇都飽和才算）。</summary>
     private bool FansSaturated(Device device, DateTime now, TimeSpan freshAge)
     {
-        foreach (var fan in device.Fans)
+        foreach (var fan in CoolingFans(device))
         {
             var mode = fan.CanControl ? _config.Fans.GetValueOrDefault(fan.Id)?.Mode ?? FanControlMode.Auto : FanControlMode.Auto;
             var rt = _fans.GetValueOrDefault(fan.Id);
@@ -1287,7 +1377,8 @@ public sealed class ControlEngine : IDisposable
     private double? ModelPowerCap(Device device, DateTime now, TimeSpan freshAge)
     {
         double? cap = null;
-        foreach (var fan in device.Fans)
+        var roles = GovernedRoles(device);
+        foreach (var fan in CoolingFans(device))
         {
             if (!_fans.TryGetValue(fan.Id, out var rt) || _config.Fans.GetValueOrDefault(fan.Id) is not { Mode: FanControlMode.Smart } fc)
             {
@@ -1297,7 +1388,8 @@ public sealed class ControlEngine : IDisposable
             var duty01 = Math.Clamp(fc.MaxPercent, 0, 100) / 100.0;
             foreach (var c in fc.Smart.Constraints)
             {
-                if (!c.Enabled || !c.UseModel || rt.Smart.ModelFor(c.SensorId) is not { Confidence: >= 0.5 } model)
+                // 只看這個裝置的溫度條件（同一顆風扇可能還顧別的熱源）
+                if (!c.Enabled || !c.UseModel || !roles.Contains(c.Role) || rt.Smart.ModelFor(c.SensorId) is not { Confidence: >= 0.5 } model)
                 {
                     continue;
                 }
@@ -1357,8 +1449,9 @@ public sealed class ControlEngine : IDisposable
         return lo + ((ceiling - lo) * fraction);
     }
 
-    private bool IsPowerThrottled(Device device) =>
-        device.PowerLimits.Any(p => _limits.TryGetValue(p.Id, out var rt) && rt.Throttling);
+    /// <summary>這顆風扇負責的裝置是否正被智慧功耗調節壓低功耗。</summary>
+    private bool IsPowerThrottled(IFanChannel fan) =>
+        _hub.PowerLimits.Any(p => _limits.TryGetValue(p.Id, out var rt) && rt.Throttling && CoolingFans(p.Device).Contains(fan));
 
     private PowerLimitRuntime LimitRuntimeFor(IPowerLimitChannel channel)
     {
@@ -1520,6 +1613,84 @@ public sealed class ControlEngine : IDisposable
                 new EngineAlert("msi-override", AlertSeverity.Warning, "其他程式改動了 EC 風扇設定", "偵測到 MSI Center（或其他程式）修改了 EC 風扇曲線，已重新套用。建議不要同時用 MSI Center 調整風扇。", "laptop:msi-ec"),
                 stickySeconds: 120);
         }
+
+        MemoryAlerts(now, freshAge);
+
+        foreach (var provider in _hub.Providers.OfType<IProviderAlerts>())
+        {
+            try
+            {
+                foreach (var a in provider.Alerts)
+                {
+                    _alerts.Raise(a.Alert, stickySeconds: a.StickySeconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.Debug($"讀取 {((IHardwareProvider)provider).Name} 的警示失敗：{ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 記憶體模組（SPD）溫度：DDR5 模組過熱時會自行降頻（AI X1 Pro 的 SODIMM 約 81°C），
+    /// 頻寬與 LLM 解碼速度會減半，所以在那之前就提醒。
+    /// </summary>
+    private void MemoryAlerts(DateTime now, TimeSpan freshAge)
+    {
+        Sensor? hottest = null;
+        foreach (var sensor in _hub.Sensors)
+        {
+            if (sensor.Role == SensorRole.MemoryModuleTemperature && sensor.Device.PollingEnabled && sensor.IsFresh(now, freshAge)
+                && sensor.Value is double v && v > (hottest?.Value ?? double.MinValue))
+            {
+                hottest = sensor;
+            }
+        }
+
+        if (hottest?.Value is not double t || t < MemoryWarnTemperature)
+        {
+            return;
+        }
+
+        var label = $"{ConfigFactory.ShortDeviceName(hottest.Device)} {hottest.Name}";
+        var hint = MemoryCoolingHint();
+        if (t >= MemoryCriticalTemperature)
+        {
+            _alerts.Raise(
+                new EngineAlert("memory-hot", AlertSeverity.Critical, "記憶體即將過熱降頻", $"{label} {t:0}°C，DDR5 模組約 81–85°C 會自行降頻，記憶體頻寬（與 LLM 解碼速度）會大幅下降。{hint}", hottest.Device.Id),
+                holdSeconds: 3,
+                stickySeconds: 15);
+        }
+        else
+        {
+            _alerts.Raise(
+                new EngineAlert("memory-hot", AlertSeverity.Warning, "記憶體溫度偏高", $"{label} {t:0}°C，接近降頻溫度（約 81°C）。{hint}", hottest.Device.Id),
+                holdSeconds: 10,
+                stickySeconds: 30);
+        }
+    }
+
+    private string MemoryCoolingHint()
+    {
+        var fan = _hub.Fans.FirstOrDefault(f => f.CoolingRoles?.Contains(SensorRole.MemoryModuleTemperature) == true);
+        if (fan is null)
+        {
+            return "請改善進風或降低記憶體負載。";
+        }
+
+        var label = $"{ConfigFactory.ShortDeviceName(fan.Device)} {fan.Name}";
+        if (!fan.CanControl)
+        {
+            return $"「{label}」目前無法由 FanCenter 控制（{fan.ReadOnlyReason ?? "僅監控"}）。";
+        }
+
+        return (_config.Fans.GetValueOrDefault(fan.Id)?.Mode ?? FanControlMode.Auto) switch
+        {
+            FanControlMode.Smart => $"「{label}」已在智慧控溫；仍偏高時可降低負載、CPU 功耗上限，或改善機身進風。",
+            FanControlMode.Manual => $"「{label}」目前是固定轉速，建議改為智慧控溫，讓它依記憶體溫度自動加速。",
+            _ => $"建議把「{label}」設為智慧控溫，讓它依記憶體溫度自動加速。",
+        };
     }
 
     private void GpuAlerts(Device gpu, DateTime now, TimeSpan freshAge)
@@ -1617,7 +1788,7 @@ public sealed class ControlEngine : IDisposable
             return;
         }
 
-        var limit = fan.Device.PowerLimits.FirstOrDefault(p => p.CanControl);
+        var limit = _hub.PowerLimits.FirstOrDefault(p => p.CanControl && CoolingFans(p.Device).Contains(fan));
         if (limit is not null)
         {
             if ((_config.PowerLimits.GetValueOrDefault(limit.Id)?.Mode ?? PowerLimitMode.Unmanaged) != PowerLimitMode.Smart)
@@ -1735,7 +1906,7 @@ public sealed class ControlEngine : IDisposable
 
             try
             {
-                channel.SetLimit(watts);
+                channel.Restore(watts);
                 _log.Info($"已將 {channel.Name} 還原為 {watts:0} W");
             }
             catch (Exception ex)
@@ -1779,16 +1950,32 @@ public sealed class ControlEngine : IDisposable
         }
     }
 
-    /// <summary>為新發現的風扇與功耗通道建立預設設定（風扇維持自動，但預先填好智慧控溫條件）。</summary>
+    /// <summary>
+    /// 為新發現的風扇與功耗通道建立預設設定（風扇維持自動，但預先填好智慧控溫條件）。
+    /// 使用者還沒改過的預設設定，在之後出現新的溫度感測器時（例如稍後才偵測到的記憶體模組）補進條件。
+    /// </summary>
     private bool EnsureConfigs()
     {
         var changed = false;
         foreach (var fan in _hub.Fans)
         {
-            if (!_config.Fans.ContainsKey(fan.Id))
+            if (!_config.Fans.TryGetValue(fan.Id, out var existing))
             {
-                _config.Fans[fan.Id] = ConfigFactory.CreateDefault(fan, _hub.Registry);
+                var created = ConfigFactory.CreateDefault(fan, _hub.Registry);
+                created.AutoGenerated = true;
+                _config.Fans[fan.Id] = created;
                 changed = true;
+            }
+            else if (existing.AutoGenerated)
+            {
+                var fresh = ConfigFactory.CreateDefault(fan, _hub.Registry);
+                if (AddsSensors(existing, fresh))
+                {
+                    fresh.AutoGenerated = true;
+                    _config.Fans[fan.Id] = fresh;
+                    _log.Info($"{fan.Name}：偵測到新的溫度感測器，已更新預設的智慧控溫條件（{string.Join("、", fresh.Smart.Constraints.Select(c => c.Label ?? c.SensorId))}）");
+                    changed = true;
+                }
             }
         }
 
@@ -1802,6 +1989,28 @@ public sealed class ControlEngine : IDisposable
         }
 
         return changed;
+    }
+
+    /// <summary>新的預設條件是否只是「多了感測器」（不因為感測器暫時消失而刪掉條件）。</summary>
+    private static bool AddsSensors(FanConfig existing, FanConfig fresh)
+    {
+        var old = existing.Smart.Constraints.Select(c => c.SensorId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var now = fresh.Smart.Constraints.Select(c => c.SensorId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return now.Count > old.Count && now.IsSupersetOf(old);
+    }
+
+    /// <summary>使用者改過的風扇設定不再是「自動產生的預設」，之後不會被自動調整。</summary>
+    private static void MarkUserEdits(AppConfig before, AppConfig after)
+    {
+        foreach (var (id, fan) in after.Fans)
+        {
+            if (fan.AutoGenerated
+                && (!before.Fans.TryGetValue(id, out var previous)
+                    || JsonSerializer.Serialize(previous, AppConfig.JsonOptions) != JsonSerializer.Serialize(fan, AppConfig.JsonOptions)))
+            {
+                fan.AutoGenerated = false;
+            }
+        }
     }
 
     private void ApplyDisabledDevices()

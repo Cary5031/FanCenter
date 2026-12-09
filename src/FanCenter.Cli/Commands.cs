@@ -7,6 +7,7 @@ using FanCenter.Core.Control;
 using FanCenter.Core.Diagnostics;
 using FanCenter.Core.Engine;
 using FanCenter.Core.Hardware;
+using FanCenter.Core.Hardware.Minisforum;
 using FanCenter.Core.Hardware.Msi;
 using FanCenter.Core.Hardware.Simulation;
 using FanCenter.Core.Model;
@@ -37,6 +38,7 @@ internal static class Commands
                                            暫時設定功耗上限，結束後自動還原
               restore                      還原上次異常結束留下的硬體設定
               msi-dump [--full]            傾印 MSI 筆電 EC 診斷資訊（唯讀）
+              x1pro-dump                   傾印 Minisforum AI X1 Pro 的 EC 風扇表、溫度與 CPU 功耗上限（唯讀）
 
             讀取大部分感測器與控制硬體需要系統管理員權限。
             """);
@@ -268,12 +270,35 @@ internal static class Commands
 
         foreach (var board in hub.Registry.Devices.Where(d => d.Kind is DeviceKind.Motherboard or DeviceKind.Cooler))
         {
-            var rpms = board.Fans.Where(f => f.RpmSensor?.Value > 0).Select(f => $"{f.Name} {F(f.RpmSensor!.Value, "0")}");
-            var text = string.Join(" ", rpms);
+            // 有轉速就顯示轉速；讀不到轉速的（例如 EC 風扇表）顯示工作週期
+            var fans = board.Fans
+                .Where(f => f.RpmSensor?.Value > 0 || f.DutySensor?.Value is not null)
+                .Select(f => f.RpmSensor?.Value > 0 ? $"{f.Name} {F(f.RpmSensor!.Value, "0")}" : $"{f.Name} {F(f.DutySensor!.Value, "0")}%");
+            var text = string.Join(" ", fans);
             if (text.Length > 0)
             {
                 parts.Add($"主機板[{text}]");
             }
+        }
+
+        var modules = hub.Registry.Sensors
+            .Where(s => s.Role == SensorRole.MemoryModuleTemperature)
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(s => F(s.Value))
+            .ToList();
+        if (modules.Count > 0)
+        {
+            parts.Add($"記憶體[{string.Join("/", modules)}°C]");
+        }
+
+        var drives = hub.Registry.Devices
+            .Select(d => d.FindByRole(SensorRole.StorageTemperature)?.Value)
+            .Where(v => v.HasValue)
+            .Select(v => F(v, "0"))
+            .ToList();
+        if (drives.Count > 0)
+        {
+            parts.Add($"SSD[{string.Join("/", drives)}°C]");
         }
 
         return string.Join("  ", parts);
@@ -532,8 +557,10 @@ internal static class Commands
         }
         finally
         {
-            channel.SetLimit(original);
+            // Restore：一個通道背後有多個上限時（CPU 的 STAPM／Fast／Slow）各自還原成原值，並清掉它自己的還原記錄
+            channel.Restore(original);
             journal.Update(s => s.PowerLimitRestore.Remove(channel.Id));
+            Thread.Sleep(1500);
             hub.Update(DateTime.UtcNow);
             Console.WriteLine($"← 已還原為 {original:0} W（讀回 {F(channel.CurrentLimitWatts, "0")} W）");
         }
@@ -569,6 +596,13 @@ internal static class Commands
     {
         WarnIfNotAdmin();
         MsiDiagnostics.Dump(Console.Out, options.Has("full"));
+        return 0;
+    }
+
+    public static int X1ProDump(CliOptions options)
+    {
+        WarnIfNotAdmin();
+        X1ProDiagnostics.Dump(Console.Out);
         return 0;
     }
 

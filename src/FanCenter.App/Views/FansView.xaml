@@ -45,7 +45,8 @@
                                     <Run Text="{Binding Duty, Mode=OneWay, Converter={StaticResource Num}}" FontSize="20" FontWeight="SemiBold" />
                                     <Run Text="%" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
                                 </TextBlock>
-                                <TextBlock HorizontalAlignment="Right" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource HudFont}">
+                                <TextBlock HorizontalAlignment="Right" Style="{StaticResource Text.Caption}" FontFamily="{StaticResource HudFont}"
+                                           Visibility="{Binding ShowRpm, Converter={StaticResource Visible}}">
                                     <Run Text="{Binding Rpm, Mode=OneWay, Converter={StaticResource Num}}" />
                                     <Run Text="RPM" />
                                 </TextBlock>
@@ -73,7 +74,7 @@
                 <c:HudPanel Header="{Binding Name}" Code="{Binding DeviceName}" Margin="0,0,0,16">
                     <c:HudPanel.HeaderRight>
                         <StackPanel Orientation="Horizontal">
-                            <c:Chip Tone="Mute" Margin="0,0,6,0">
+                            <c:Chip Tone="Mute" Margin="0,0,6,0" Visibility="{Binding ShowRpm, Converter={StaticResource Visible}}">
                                 <TextBlock FontFamily="{StaticResource HudFont}">
                                     <Run Text="{Binding Rpm, Mode=OneWay, Converter={StaticResource Num}}" />
                                     <Run Text="RPM" />
@@ -94,7 +95,7 @@
 
                         <Border Background="#14FFB547" BorderBrush="#55FFB547" BorderThickness="1" CornerRadius="2" Padding="12,8" Margin="0,0,0,12"
                                 Visibility="{Binding CanControl, Converter={StaticResource Visible}, ConverterParameter=invert}">
-                            <TextBlock Text="此風扇只能監控轉速：硬體沒有提供軟體控制介面（或尚未在設定中啟用實驗性控制）。" Foreground="{StaticResource AmberBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding ReadOnlyText}" Foreground="{StaticResource AmberBrush}" TextWrapping="Wrap" />
                         </Border>
 
                         <UniformGrid Columns="4" IsEnabled="{Binding CanControl}">

@@ -1,4 +1,4 @@
-<UserControl x:Class="FanCenter.App.Views.OverviewView"
+﻿<UserControl x:Class="FanCenter.App.Views.OverviewView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="clr-namespace:FanCenter.App.Controls">
@@ -39,6 +39,60 @@
                         Value="{Binding Value}" Target="{Binding Target}" Critical="{Binding Critical}" Predicted="{Binding Predicted}"
                         Label="{Binding Label}" SubLabel="{Binding SubLabel}" AccentColor="{Binding Accent}" Decimals="0" />
         </DataTemplate>
+
+        <!-- 裝置卡片（GPU、記憶體・儲存）：左邊一排儀表，右邊數據列 -->
+        <DataTemplate x:Key="DeviceCardTemplate">
+            <c:HudPanel Header="{Binding Name}" Code="{Binding Code}" Margin="0,0,0,16">
+                <c:HudPanel.HeaderRight>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,10,0"
+                                   Visibility="{Binding Detail, Converter={StaticResource Visible}}" />
+                        <c:Chip Content="{Binding ThrottleText}" Tone="{Binding ThrottleTone}" Margin="0,0,6,0"
+                                ToolTip="{Binding ThrottleTip}"
+                                Visibility="{Binding ThrottleText, Converter={StaticResource Visible}}" />
+                        <c:Chip Content="{Binding StatusText}" Tone="{Binding StatusTone}" ToolTip="{Binding StatusTip}"
+                                Visibility="{Binding StatusText, Converter={StaticResource Visible}}" />
+                    </StackPanel>
+                </c:HudPanel.HeaderRight>
+                <Grid>
+                    <Grid Visibility="{Binding Sleeping, Converter={StaticResource Visible}, ConverterParameter=invert}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="3*" />
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="2*" MinWidth="220" />
+                        </Grid.ColumnDefinitions>
+                        <ItemsControl ItemsSource="{Binding Gauges}" ItemTemplate="{StaticResource GaugeTemplate}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Rows="1" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
+                        <Rectangle Grid.Column="1" Width="1" Fill="{StaticResource LineBrush}" HorizontalAlignment="Center" Margin="0,8" />
+                        <ItemsControl Grid.Column="2" ItemsSource="{Binding Metrics}" ItemTemplate="{StaticResource MetricRow}" Focusable="False"
+                                      VerticalAlignment="Center" Margin="0,4,0,0" />
+                    </Grid>
+
+                    <!-- 休眠：收成一列說明，不留一排空白儀表 -->
+                    <Grid Visibility="{Binding Sleeping, Converter={StaticResource Visible}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Width="38" Height="38">
+                            <Ellipse Stroke="{StaticResource VioletBrush}" StrokeThickness="1.5" Opacity="0.3" />
+                            <Path Data="{StaticResource Icon.Sleep}" Stroke="{StaticResource VioletBrush}" StrokeThickness="1.6" StrokeLineJoin="Round"
+                                  Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="處於 D3 低功耗休眠" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" />
+                            <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
+                                       Text="讀取感測器會喚醒它而增加耗電與發熱，因此休眠期間暫停讀取；有程式開始使用這張 GPU 時會自動恢復監控。" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </c:HudPanel>
+        </DataTemplate>
     </UserControl.Resources>
 
     <Grid>
@@ -54,66 +108,16 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
                 <!-- GPU -->
-                <ItemsControl ItemsSource="{Binding GpuCards}" Focusable="False">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <c:HudPanel Header="{Binding Name}" Code="{Binding Code}" Margin="0,0,0,16">
-                                <c:HudPanel.HeaderRight>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,10,0"
-                                                   Visibility="{Binding Detail, Converter={StaticResource Visible}}" />
-                                        <c:Chip Content="{Binding ThrottleText}" Tone="{Binding ThrottleTone}" Margin="0,0,6,0"
-                                                ToolTip="GPU 目前降低時脈的原因（驅動回報）"
-                                                Visibility="{Binding ThrottleText, Converter={StaticResource Visible}}" />
-                                        <c:Chip Content="{Binding StatusText}" Tone="{Binding StatusTone}" ToolTip="{Binding StatusTip}"
-                                                Visibility="{Binding StatusText, Converter={StaticResource Visible}}" />
-                                    </StackPanel>
-                                </c:HudPanel.HeaderRight>
-                                <Grid>
-                                    <Grid Visibility="{Binding Sleeping, Converter={StaticResource Visible}, ConverterParameter=invert}">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="3*" />
-                                            <ColumnDefinition Width="22" />
-                                            <ColumnDefinition Width="2*" MinWidth="220" />
-                                        </Grid.ColumnDefinitions>
-                                        <ItemsControl ItemsSource="{Binding Gauges}" ItemTemplate="{StaticResource GaugeTemplate}" Focusable="False">
-                                            <ItemsControl.ItemsPanel>
-                                                <ItemsPanelTemplate>
-                                                    <UniformGrid Rows="1" />
-                                                </ItemsPanelTemplate>
-                                            </ItemsControl.ItemsPanel>
-                                        </ItemsControl>
-                                        <Rectangle Grid.Column="1" Width="1" Fill="{StaticResource LineBrush}" HorizontalAlignment="Center" Margin="0,8" />
-                                        <ItemsControl Grid.Column="2" ItemsSource="{Binding Metrics}" ItemTemplate="{StaticResource MetricRow}" Focusable="False"
-                                                      VerticalAlignment="Center" Margin="0,4,0,0" />
-                                    </Grid>
+                <ItemsControl ItemsSource="{Binding GpuCards}" ItemTemplate="{StaticResource DeviceCardTemplate}" Focusable="False" />
 
-                                    <!-- 休眠：收成一列說明，不留一排空白儀表 -->
-                                    <Grid Visibility="{Binding Sleeping, Converter={StaticResource Visible}}">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid Width="38" Height="38">
-                                            <Ellipse Stroke="{StaticResource VioletBrush}" StrokeThickness="1.5" Opacity="0.3" />
-                                            <Path Data="{StaticResource Icon.Sleep}" Stroke="{StaticResource VioletBrush}" StrokeThickness="1.6" StrokeLineJoin="Round"
-                                                  Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        </Grid>
-                                        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="處於 D3 低功耗休眠" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextDimBrush}" />
-                                            <TextBlock Style="{StaticResource Text.Caption}" Margin="0,2,0,0"
-                                                       Text="讀取感測器會喚醒它而增加耗電與發熱，因此休眠期間暫停讀取；有程式開始使用這張 GPU 時會自動恢復監控。" />
-                                        </StackPanel>
-                                    </Grid>
-                                </Grid>
-                            </c:HudPanel>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <!-- 記憶體・儲存（記憶體模組 SPD 溫度、SSD 溫度、負責吹它們的風扇） -->
+                <ContentControl Grid.Row="2" Content="{Binding MemoryCard}" ContentTemplate="{StaticResource DeviceCardTemplate}" Focusable="False"
+                                Visibility="{Binding MemoryCard, Converter={StaticResource Visible}}" />
 
                 <!-- CPU ＋ 風扇 -->
                 <Grid Grid.Row="1" Margin="0,0,0,16">
@@ -163,7 +167,7 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Grid Width="172" Margin="0,0,8,8" ToolTip="{Binding Status}" Background="Transparent">
+                                    <Grid MinWidth="172" MaxWidth="260" Margin="0,0,8,8" ToolTip="{Binding Status}" Background="Transparent">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="48" />
                                             <ColumnDefinition Width="*" />
@@ -180,12 +184,13 @@
                                             </Grid>
                                             <TextBlock Text="{Binding DeviceName}" Style="{StaticResource Text.Caption}" Margin="0,1,0,2" />
                                             <StackPanel Orientation="Horizontal">
-                                                <TextBlock FontFamily="{StaticResource HudFont}">
+                                                <TextBlock FontFamily="{StaticResource HudFont}" Margin="0,0,4,0" Visibility="{Binding ShowRpm, Converter={StaticResource Visible}}">
                                                     <Run Text="{Binding Rpm, Mode=OneWay, Converter={StaticResource Num}}" FontSize="14" Foreground="{StaticResource TextBrush}" />
                                                     <Run Text="RPM" FontSize="10" Foreground="{StaticResource TextMuteBrush}" />
                                                 </TextBlock>
-                                                <TextBlock FontFamily="{StaticResource HudFont}" Margin="4,0,0,0" Visibility="{Binding HasDuty, Converter={StaticResource Visible}}">
-                                                    <Run Text="·" FontSize="11" Foreground="{StaticResource TextMuteBrush}" />
+                                                <TextBlock Text="·" FontFamily="{StaticResource HudFont}" FontSize="11" Foreground="{StaticResource TextMuteBrush}" Margin="0,0,4,0"
+                                                           VerticalAlignment="Center" Visibility="{Binding ShowSeparator, Converter={StaticResource Visible}}" />
+                                                <TextBlock FontFamily="{StaticResource HudFont}" Visibility="{Binding HasDuty, Converter={StaticResource Visible}}">
                                                     <Run Text="{Binding Duty, Mode=OneWay, Converter={StaticResource Num}}" FontSize="14" Foreground="{Binding Accent, Converter={StaticResource ColorBrush}}" />
                                                     <Run Text="%" FontSize="10" Foreground="{StaticResource TextMuteBrush}" />
                                                 </TextBlock>
@@ -199,7 +204,7 @@
                 </Grid>
 
                 <!-- 溫度趨勢：填滿剩餘高度 -->
-                <c:HudPanel Grid.Row="2" Header="溫度趨勢" Code="TELEMETRY · GPU / CPU">
+                <c:HudPanel Grid.Row="3" Header="溫度趨勢" Code="TELEMETRY · GPU / CPU / RAM">
                     <c:HudPanel.HeaderRight>
                         <StackPanel Orientation="Horizontal">
                             <RadioButton Style="{StaticResource Segment}" Content="2 分" Padding="10,3" GroupName="ChartWindow"
@@ -253,7 +258,7 @@
                         </UniformGrid>
 
                         <CheckBox Content="智慧功耗調節" IsChecked="{Binding IncludePower}" IsEnabled="{Binding HasPowerControl}" Margin="0,14,0,0" />
-                        <TextBlock Text="風扇已達上限、溫度仍高於目標時，自動微降 GPU 功耗上限，溫度回落後恢復。"
+                        <TextBlock Text="{Binding PowerHint}"
                                    Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="46,4,0,0" />
 
                         <UniformGrid Columns="2" Margin="0,16,0,0">

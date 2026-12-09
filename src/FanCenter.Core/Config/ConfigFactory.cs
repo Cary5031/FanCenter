@@ -80,11 +80,16 @@ public static class ConfigFactory
         }
     }
 
-    public static double DefaultMinimum(IFanChannel fan) => fan.Device.Kind switch
+    public static double DefaultMinimum(IFanChannel fan) => fan switch
     {
-        DeviceKind.Gpu => fan.AllowsZero ? 0 : fan.MinPercent,
-        DeviceKind.Laptop => 20,
-        _ => Math.Max(20, fan.AllowsZero ? 0 : fan.MinPercent),
+        // 宣告了冷卻對象的通道（例如 EC 轉速表）：最低值就是硬體預設的最低值，安靜時交給硬體的表
+        { CoolingRoles.Count: > 0 } => fan.AllowsZero ? 0 : fan.MinPercent,
+        _ => fan.Device.Kind switch
+        {
+            DeviceKind.Gpu => fan.AllowsZero ? 0 : fan.MinPercent,
+            DeviceKind.Laptop => 20,
+            _ => Math.Max(20, fan.AllowsZero ? 0 : fan.MinPercent),
+        },
     };
 
     public static List<ThermalConstraintConfig> DefaultConstraints(IFanChannel fan, HardwareRegistry registry, AcousticProfile profile)
@@ -92,6 +97,12 @@ public static class ConfigFactory
         var list = new List<ThermalConstraintConfig>();
         var device = fan.Device;
         var name = fan.Name.ToLowerInvariant();
+
+        if (fan.CoolingRoles is { Count: > 0 } roles)
+        {
+            AddCooling(list, roles, registry, device, profile);
+            return list;
+        }
 
         switch (device.Kind)
         {
@@ -142,7 +153,8 @@ public static class ConfigFactory
     /// <summary>機殼風扇：主機板／控制器上、不是 CPU 散熱器或水冷泵的風扇。</summary>
     public static bool IsChassisFan(IFanChannel fan)
     {
-        if (fan.Device.Kind is DeviceKind.Gpu or DeviceKind.Laptop)
+        // 宣告了冷卻對象的風扇（例如迷你主機的副風扇只吹記憶體與 SSD）不是一般的機殼排風扇
+        if (fan.Device.Kind is DeviceKind.Gpu or DeviceKind.Laptop || fan.CoolingRoles is { Count: > 0 })
         {
             return false;
         }
@@ -199,6 +211,65 @@ public static class ConfigFactory
             list.Add(Make(core, profile, offset, power, memLoad, useModel));
         }
     }
+
+    /// <summary>
+    /// 依風扇宣告的冷卻角色產生條件：CPU 溫度一個條件；記憶體模組每條一個（以 CPU 封裝功耗前饋，
+    /// APU 的記憶體控制器與內顯都在封裝裡）；儲存裝置每顆一個（只看複合溫度，不用學習模型）。
+    /// </summary>
+    private static void AddCooling(List<ThermalConstraintConfig> list, IReadOnlyList<SensorRole> roles, HardwareRegistry registry, Device fanDevice, AcousticProfile profile)
+    {
+        var cpuPower = registry.FirstOfKind(DeviceKind.Cpu)?.FindByRole(SensorRole.CpuPower);
+        foreach (var role in roles.Distinct())
+        {
+            switch (role)
+            {
+                case SensorRole.CpuTemperature:
+                    // CPU 裝置上的感測器（LHM）優先：開啟時它可能還沒有讀數，不要因此選到 EC 的整數溫度
+                    if ((registry.FirstOfKind(DeviceKind.Cpu)?.FindByRole(role) ?? BestCpuTemperature(registry, fanDevice)) is { } cpuTemp)
+                    {
+                        list.Add(Make(cpuTemp, profile, 0, cpuPower, null, useModel: true));
+                    }
+
+                    break;
+
+                case SensorRole.GpuHotSpotTemperature or SensorRole.GpuMemoryTemperature or SensorRole.GpuCoreTemperature:
+                    foreach (var gpu in registry.OfKind(DeviceKind.Gpu))
+                    {
+                        if (gpu.FindByRole(role) is { } sensor && list.All(c => c.SensorId != sensor.Id))
+                        {
+                            list.Add(Make(sensor, profile, 0, gpu.FindByRole(SensorRole.GpuPower), gpu.FindByRole(SensorRole.GpuMemoryControllerLoad), useModel: false));
+                        }
+                    }
+
+                    break;
+
+                case SensorRole.MemoryModuleTemperature:
+                    foreach (var sensor in SensorsPerDevice(registry, role))
+                    {
+                        list.Add(Make(sensor, profile, 0, cpuPower, null, useModel: true));
+                    }
+
+                    break;
+
+                default:
+                    foreach (var sensor in SensorsPerDevice(registry, role))
+                    {
+                        list.Add(Make(sensor, profile, 0, null, null, useModel: false));
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    /// <summary>每個裝置上該角色優先序最高的感測器（依名稱排序，讓 DIMM #1、#2 的順序固定）。</summary>
+    private static IEnumerable<Sensor> SensorsPerDevice(HardwareRegistry registry, SensorRole role) =>
+        registry.Devices
+            .Where(d => d.PollingEnabled)
+            .Select(d => d.FindByRole(role))
+            .OfType<Sensor>()
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(s => s.Device.Name, StringComparer.OrdinalIgnoreCase);
 
     private static void AddCpu(List<ThermalConstraintConfig> list, HardwareRegistry registry, Device fanDevice, AcousticProfile profile, double offset, bool useModel)
     {
@@ -258,6 +329,8 @@ public static class ConfigFactory
             SensorRole.GpuMemoryTemperature => $"{device} 記憶體接面",
             SensorRole.GpuCoreTemperature => $"{device} 核心",
             SensorRole.CpuTemperature => sensor.Device.Kind == DeviceKind.Laptop ? "CPU（EC）" : "CPU",
+            SensorRole.MemoryModuleTemperature => $"記憶體 {sensor.Name}",
+            SensorRole.StorageTemperature => $"SSD {device}",
             _ => sensor.Name,
         };
     }

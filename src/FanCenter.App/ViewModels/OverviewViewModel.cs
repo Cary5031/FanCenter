@@ -32,6 +32,10 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
     [ObservableProperty]
     private DeviceCardViewModel? _cpuCard;
 
+    /// <summary>記憶體模組（SPD）與 SSD 溫度；沒有這類感測器時為 null。</summary>
+    [ObservableProperty]
+    private DeviceCardViewModel? _memoryCard;
+
     [ObservableProperty]
     private bool _hasGpu;
 
@@ -61,6 +65,10 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
 
     [ObservableProperty]
     private bool _hasPowerControl;
+
+    /// <summary>智慧功耗調節的說明：依實際可調整的功耗上限寫 CPU、GPU 或兩者。</summary>
+    [ObservableProperty]
+    private string _powerHint = "風扇已達上限、溫度仍高於目標時，自動微降功耗上限，溫度回落後恢復。";
 
     [ObservableProperty]
     private bool _hasControllableFans;
@@ -172,6 +180,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         HasGpu = GpuCards.Count > 0;
         _chartGpuId = gpus.FirstOrDefault()?.Id;
         CpuCard = BuildCpuCard(layout);
+        MemoryCard = BuildMemoryCard(layout);
 
         FanTiles.Clear();
         foreach (var fan in layout.Fans)
@@ -364,12 +373,164 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         return card;
     }
 
+    /// <summary>
+    /// 記憶體・儲存卡：每條記憶體模組與每顆 SSD 一個儀表（太多時合併成「最熱」），加上負責吹它們的風扇、記憶體使用量與 SSD 讀寫。
+    /// DDR5 模組約 81°C 會自行降頻（記憶體頻寬與 LLM 解碼速度減半），所以這裡特別顯眼。
+    /// </summary>
+    private DeviceCardViewModel? BuildMemoryCard(HardwareLayout layout)
+    {
+        var modules = layout.Devices
+            .Select(d => d.Role(SensorRole.MemoryModuleTemperature))
+            .OfType<SensorInfo>()
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var drives = Ui.DisplayOrder(layout.Devices.Where(d => d.Role(SensorRole.StorageTemperature) is not null)).ToList();
+        if (modules.Count == 0 && drives.Count == 0)
+        {
+            return null;
+        }
+
+        var title = modules.Count == 0 ? "儲存裝置" : drives.Count == 0 ? "記憶體" : "記憶體・儲存";
+        var detail = modules.Count > 0 ? $"{modules.Count} 條模組 · 約 81°C 降頻" : string.Empty;
+        var card = new DeviceCardViewModel("memory-storage", title, "RAM·SSD", detail)
+        {
+            ThrottleTip = "最熱的記憶體模組接近降頻溫度（DDR5 約 81°C，降頻後頻寬與 LLM 解碼速度約減半）",
+        };
+
+        // 一排最多四個儀表：模組或 SSD 太多時各自合併成一個「最熱」儀表
+        var split = modules.Count + drives.Count <= 4;
+        if (modules.Count > 0)
+        {
+            if (split || modules.Count == 1)
+            {
+                foreach (var module in modules)
+                {
+                    card.Gauges.Add(new GaugeViewModel(new[] { module.Id }, SensorRole.MemoryModuleTemperature, module.Name, Ui.ModuleColor));
+                }
+            }
+            else
+            {
+                card.Gauges.Add(new GaugeViewModel(modules.Select(m => m.Id).ToList(), SensorRole.MemoryModuleTemperature, "記憶體（最熱）", Ui.ModuleColor) { Hottest = true });
+            }
+        }
+
+        if (drives.Count > 0)
+        {
+            if (split || drives.Count == 1)
+            {
+                for (var i = 0; i < drives.Count; i++)
+                {
+                    card.Gauges.Add(new GaugeViewModel(new[] { drives[i].Role(SensorRole.StorageTemperature)!.Id }, SensorRole.StorageTemperature, drives.Count > 1 ? $"SSD {i + 1}" : "SSD", Ui.StorageColor));
+                }
+            }
+            else
+            {
+                card.Gauges.Add(new GaugeViewModel(drives.Select(d => d.Role(SensorRole.StorageTemperature)!.Id).ToList(), SensorRole.StorageTemperature, "SSD（最熱）", Ui.StorageColor) { Hottest = true });
+            }
+        }
+
+        // 負責吹記憶體／SSD 的風扇（例如 AI X1 Pro 的副風扇）
+        var fan = layout.Fans.FirstOrDefault(f => f.CoolingRoles is { } roles && roles.Contains(SensorRole.MemoryModuleTemperature))
+                  ?? layout.Fans.FirstOrDefault(f => f.CoolingRoles is { } roles && roles.Contains(SensorRole.StorageTemperature));
+        if (fan is not null)
+        {
+            card.Metrics.Add(new MetricViewModel(fan.Name, "%", Ui.DutyColor, s =>
+            {
+                var state = s.Fans.FirstOrDefault(f => f.FanId == fan.Id);
+                var duty = state?.DutyPercent ?? state?.CommandedPercent;
+                var mode = state is null ? string.Empty : !fan.CanControl ? "僅監控" : state.Emergency ? "全速保護" : Ui.ModeName(state.Mode);
+                return new MetricValue(Ui.Num(duty), mode, duty);
+            }));
+        }
+
+        var ram = layout.Devices
+            .Where(d => d.Kind == DeviceKind.Memory && !d.Name.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(d => d.Sensors)
+            .FirstOrDefault(s => s.Kind == SensorKind.Load && !s.Name.Contains("Virtual", StringComparison.OrdinalIgnoreCase));
+        if (ram is not null)
+        {
+            var device = layout.FindDevice(ram.DeviceId)!;
+            var used = device.Sensors.FirstOrDefault(s => s.Kind == SensorKind.Data && s.Name.Contains("Used", StringComparison.OrdinalIgnoreCase));
+            var available = device.Sensors.FirstOrDefault(s => s.Kind == SensorKind.Data && s.Name.Contains("Available", StringComparison.OrdinalIgnoreCase));
+            card.Metrics.Add(new MetricViewModel("記憶體使用量", "%", Ui.ModuleColor, s =>
+            {
+                var v = s.Value(ram.Id);
+                var u = s.Value(used?.Id);
+                var detailText = u is double gb && s.Value(available?.Id) is double free ? $"{gb:0.0} / {gb + free:0} GB" : string.Empty;
+                return new MetricValue(Ui.Num(v), detailText, v);
+            }));
+        }
+
+        var rates = drives
+            .Select(d => (Read: d.Sensors.FirstOrDefault(s => s.Id.EndsWith("/disk/read-rate", StringComparison.Ordinal)), Write: d.Sensors.FirstOrDefault(s => s.Id.EndsWith("/disk/write-rate", StringComparison.Ordinal))))
+            .Where(r => r.Read is not null || r.Write is not null)
+            .ToList();
+        if (rates.Count > 0)
+        {
+            card.Metrics.Add(new MetricViewModel("SSD 讀寫", "MB/s", Ui.StorageColor, s =>
+            {
+                double? read = null, write = null;
+                foreach (var (r, w) in rates)
+                {
+                    if (s.Value(r?.Id) is double rv)
+                    {
+                        read = (read ?? 0) + rv;
+                    }
+
+                    if (s.Value(w?.Id) is double wv)
+                    {
+                        write = (write ?? 0) + wv;
+                    }
+                }
+
+                var total = read is null && write is null ? (double?)null : (read ?? 0) + (write ?? 0);
+                return new MetricValue(Ui.Num(total), total is null ? string.Empty : $"讀 {read ?? 0:0} · 寫 {write ?? 0:0}", total, 2000);
+            }));
+        }
+
+        card.StatusReader = s =>
+        {
+            var hottest = modules
+                .Select(m => (Sensor: m, Value: s.Value(m.Id)))
+                .Where(x => x.Value is not null)
+                .OrderByDescending(x => x.Value)
+                .FirstOrDefault();
+            var (warn, warnTone) = hottest.Value switch
+            {
+                >= ControlEngine.MemoryCriticalTemperature => ($"即將降頻 {hottest.Value:0}°C", Tone.Red),
+                >= ControlEngine.MemoryWarnTemperature => ($"溫度偏高 {hottest.Value:0}°C", Tone.Amber),
+                _ => (string.Empty, Tone.Mute),
+            };
+
+            var state = fan is null ? null : s.Fans.FirstOrDefault(f => f.FanId == fan.Id);
+            var (text, tone) = state switch
+            {
+                null => (string.Empty, Tone.Mute),
+                { Emergency: true } => ("副風扇全速保護", Tone.Red),
+                _ when !fan!.CanControl => ("僅監控", Tone.Mute),
+                { Mode: FanControlMode.Smart, Controlled: true } => ("智慧控溫", Tone.Teal),
+                { Mode: FanControlMode.Smart } => ("智慧控溫 待命", Tone.Teal),
+                { Mode: FanControlMode.Manual } => ($"固定 {state.CommandedPercent:0}%", Tone.Amber),
+                { Mode: FanControlMode.Curve } => ("溫度曲線", Tone.Violet),
+                _ => ("硬體自動", Tone.Mute),
+            };
+
+            var tip = fan is null
+                ? "DDR5 記憶體模組約 81°C 會自行降頻，頻寬（與 LLM 解碼速度）約減半。"
+                : $"{fan.Name}：{state?.Error ?? state?.Status ?? "--"}。DDR5 記憶體模組約 81°C 會自行降頻，頻寬（與 LLM 解碼速度）約減半；"
+                  + "建議把這顆風扇設為智慧控溫，它會依每條模組的溫度調整轉速（75°C 起全速保護）。";
+            return new CardStatus(text, tone, warn, warnTone, tip);
+        };
+
+        return card;
+    }
+
     // ───────────────────────────── 設定 ─────────────────────────────
 
     public void ApplyConfig(AppConfig config, bool reload)
     {
         _config = config;
-        foreach (var gauge in GpuCards.SelectMany(c => c.Gauges).Concat(CpuCard?.Gauges ?? Enumerable.Empty<GaugeViewModel>()))
+        foreach (var gauge in AllCards().SelectMany(c => c.Gauges))
         {
             var constraint = FindConstraint(config, gauge.SensorIds);
             gauge.Target = constraint?.Target;
@@ -393,6 +554,17 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
 
             var limits = _layout.Devices.SelectMany(d => d.PowerLimits).Where(p => p.CanControl).ToList();
             HasPowerControl = limits.Count > 0;
+            var kinds = _layout.Devices.Where(d => d.PowerLimits.Any(p => p.CanControl)).Select(d => d.Kind).ToHashSet();
+            var target = (kinds.Contains(DeviceKind.Cpu), kinds.Contains(DeviceKind.Gpu)) switch
+            {
+                (true, true) => "CPU／GPU ",
+                (true, false) => "CPU ",
+                (false, true) => "GPU ",
+                _ => null,
+            };
+            PowerHint = target is null
+                ? "風扇已達上限、溫度仍高於目標時，自動微降功耗上限，溫度回落後恢復（目前沒有可調整的功耗上限）。"
+                : $"風扇已達上限、溫度仍高於目標時，自動微降 {target}功耗上限，溫度回落後恢復。";
             if (SmartActive && HasPowerControl)
             {
                 IncludePower = limits.Any(p => config.PowerLimits.GetValueOrDefault(p.Id)?.Mode == PowerLimitMode.Smart);
@@ -401,6 +573,24 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         finally
         {
             _loading = false;
+        }
+    }
+
+    private IEnumerable<DeviceCardViewModel> AllCards()
+    {
+        foreach (var card in GpuCards)
+        {
+            yield return card;
+        }
+
+        if (CpuCard is { } cpu)
+        {
+            yield return cpu;
+        }
+
+        if (MemoryCard is { } memory)
+        {
+            yield return memory;
         }
     }
 
@@ -424,7 +614,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
             .SelectMany(f => f.Smart!.Constraints)
             .ToList();
 
-        foreach (var card in GpuCards.Concat(CpuCard is null ? Enumerable.Empty<DeviceCardViewModel>() : new[] { CpuCard }))
+        foreach (var card in AllCards())
         {
             var sleeping = card.IsSleeping(snapshot);
             foreach (var gauge in card.Gauges)
@@ -437,7 +627,9 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
                     continue;
                 }
 
-                var id = gauge.SensorIds.FirstOrDefault(i => snapshot.Value(i) is not null) ?? gauge.SensorIds[0];
+                var id = gauge.Hottest
+                    ? gauge.SensorIds.Where(i => snapshot.Value(i) is not null).OrderByDescending(i => snapshot.Value(i)).FirstOrDefault() ?? gauge.SensorIds[0]
+                    : gauge.SensorIds.FirstOrDefault(i => snapshot.Value(i) is not null) ?? gauge.SensorIds[0];
                 gauge.ActiveSensorId = id;
                 gauge.Value = snapshot.Value(id);
                 var status = smartStatus.FirstOrDefault(c => string.Equals(c.SensorId, id, StringComparison.OrdinalIgnoreCase));
@@ -538,6 +730,18 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
             series.Add(new ChartSeries("CPU", Ui.CpuColor, _host.History.Get(cpu, since)));
         }
 
+        // 記憶體模組：畫目前最熱的一條（降頻看的是最熱的那條）
+        var module = MemoryCard?.Gauges
+            .Where(g => g.Role == SensorRole.MemoryModuleTemperature)
+            .SelectMany(g => g.SensorIds)
+            .Where(i => snapshot.Value(i) is not null)
+            .OrderByDescending(i => snapshot.Value(i))
+            .FirstOrDefault();
+        if (module is not null)
+        {
+            series.Add(new ChartSeries("記憶體", Ui.ModuleColor, _host.History.Get(module, since)));
+        }
+
         ChartSeries = series;
         ChartNow = snapshot.TimeUtc;
     }
@@ -569,6 +773,11 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         if (CpuCard?.Gauges.FirstOrDefault()?.Value is double cpu)
         {
             parts.Add($"CPU {cpu:0}°C");
+        }
+
+        if (MemoryCard?.Gauges.Where(g => g.Role == SensorRole.MemoryModuleTemperature).Select(g => g.Value).Max() is double ram)
+        {
+            parts.Add($"記憶體 {ram:0}°C");
         }
 
         var head = SmartActive ? $"FanCenter · 智慧控溫（{Ui.ProfileName(Profile)}）" : "FanCenter";
@@ -618,6 +827,9 @@ public sealed partial class DeviceCardViewModel : ObservableObject
     public string Code { get; }
 
     public string Detail { get; }
+
+    /// <summary>標題列左側警示標籤的提示文字。</summary>
+    public string ThrottleTip { get; init; } = "GPU 目前降低時脈的原因（驅動回報）";
 
     public ObservableCollection<GaugeViewModel> Gauges { get; } = new();
 
@@ -677,8 +889,11 @@ public sealed partial class GaugeViewModel : ObservableObject
         Accent = accent;
     }
 
-    /// <summary>候選感測器（依優先順序，取第一個有數值的）。</summary>
+    /// <summary>候選感測器（依優先順序，取第一個有數值的；<see cref="Hottest"/> 時取最高的）。</summary>
     public IReadOnlyList<string> SensorIds { get; }
+
+    /// <summary>顯示候選感測器中溫度最高的一個（例如多條記憶體模組合併成一個儀表）。</summary>
+    public bool Hottest { get; init; }
 
     public string? ActiveSensorId { get; set; }
 
@@ -745,6 +960,8 @@ public sealed partial class FanTileViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasDuty))]
+    [NotifyPropertyChangedFor(nameof(ShowRpm))]
+    [NotifyPropertyChangedFor(nameof(ShowSeparator))]
     private double? _duty;
 
     [ObservableProperty]
@@ -765,6 +982,7 @@ public sealed partial class FanTileViewModel : ObservableObject
         Name = info.Name;
         DeviceName = deviceName;
         CanControl = info.CanControl;
+        HasRpmSensor = info.RpmSensorId is not null;
     }
 
     public string Id { get; }
@@ -775,8 +993,16 @@ public sealed partial class FanTileViewModel : ObservableObject
 
     public bool CanControl { get; }
 
+    /// <summary>有轉速計（RPM）。Minisforum EC 的風扇只有轉速表百分比，沒有轉速計。</summary>
+    public bool HasRpmSensor { get; }
+
     /// <summary>工作週期未知時（例如 EC 讀值與轉速矛盾）只顯示轉速。</summary>
     public bool HasDuty => Duty is not null;
+
+    /// <summary>沒有轉速計的風扇只顯示百分比；兩者都沒有時才顯示「-- RPM」。</summary>
+    public bool ShowRpm => HasRpmSensor || !HasDuty;
+
+    public bool ShowSeparator => ShowRpm && HasDuty;
 
     public void Update(EngineSnapshot snapshot)
     {

@@ -79,9 +79,9 @@ public sealed record EngineSnapshot(
 
 public sealed record SensorInfo(string Id, string Name, SensorKind Kind, SensorRole Role, int RolePriority, string Unit, string Source, string DeviceId);
 
-public sealed record FanInfo(string Id, string Name, string DeviceId, bool CanControl, double MinPercent, double MaxPercent, bool AllowsZero, string? RpmSensorId, string? DutySensorId);
+public sealed record FanInfo(string Id, string Name, string DeviceId, bool CanControl, double MinPercent, double MaxPercent, bool AllowsZero, string? RpmSensorId, string? DutySensorId, string? ReadOnlyReason = null, IReadOnlyList<SensorRole>? CoolingRoles = null, double? FailsafePercent = null);
 
-public sealed record PowerLimitInfo(string Id, string Name, string DeviceId, bool CanControl, double MinWatts, double MaxWatts, double DefaultWatts, double? StartupWatts, string? PowerSensorId);
+public sealed record PowerLimitInfo(string Id, string Name, string DeviceId, bool CanControl, double MinWatts, double MaxWatts, double DefaultWatts, double? StartupWatts, string? PowerSensorId, string? Description = null, string? ReadOnlyReason = null);
 
 public sealed record PowerModeInfo(string Id, string Name, string DeviceId, bool CanControl, IReadOnlyList<PowerModeOption> Options, string? Description, string? StartupKey, string? ReadOnlyReason = null);
 
@@ -120,8 +120,8 @@ public sealed record HardwareLayout(int Version, IReadOnlyList<DeviceInfo> Devic
             d.Kind,
             d.Detail,
             d.Sensors.Select(s => new SensorInfo(s.Id, s.Name, s.Kind, s.Role, s.RolePriority, s.Unit, s.Source, d.Id)).ToList(),
-            d.Fans.Select(f => new FanInfo(f.Id, f.Name, d.Id, f.CanControl, f.MinPercent, f.MaxPercent, f.AllowsZero, f.RpmSensor?.Id, f.DutySensor?.Id)).ToList(),
-            d.PowerLimits.Select(p => new PowerLimitInfo(p.Id, p.Name, d.Id, p.CanControl, p.MinWatts, p.MaxWatts, p.DefaultWatts, p.StartupLimitWatts, p.PowerSensor?.Id)).ToList(),
+            d.Fans.Select(f => new FanInfo(f.Id, f.Name, d.Id, f.CanControl, f.MinPercent, f.MaxPercent, f.AllowsZero, f.RpmSensor?.Id, f.DutySensor?.Id, f.CanControl ? null : f.ReadOnlyReason, f.CoolingRoles, f.FailsafePercent)).ToList(),
+            d.PowerLimits.Select(p => new PowerLimitInfo(p.Id, p.Name, d.Id, p.CanControl, p.MinWatts, p.MaxWatts, p.DefaultWatts, p.StartupLimitWatts, p.PowerSensor?.Id, p.Description, p.CanControl ? null : p.ReadOnlyReason)).ToList(),
             d.PowerModes.Select(m => new PowerModeInfo(m.Id, m.Name, d.Id, m.CanControl, m.Options, m.Description, m.StartupKey, m.CanControl ? null : m.ReadOnlyReason)).ToList())).ToList(),
         hub.Providers.Select(p => new ProviderInfo(p.Name, p.Status, p.IsActive)).ToList());
 }

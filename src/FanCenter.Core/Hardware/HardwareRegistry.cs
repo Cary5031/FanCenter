@@ -26,6 +26,18 @@ public interface IProviderBreakdown
     IReadOnlyList<(string Name, double AverageMilliseconds, double MaxMilliseconds)> Breakdown { get; }
 }
 
+/// <summary>
+/// 可選：provider 自己發現、要讓使用者知道的狀況（例如其他程式改動了它管理的硬體設定）。
+/// 引擎每個週期讀取一次（控制執行緒），交給警示去彈跳處理。
+/// </summary>
+public interface IProviderAlerts
+{
+    IEnumerable<ProviderAlert> Alerts { get; }
+}
+
+/// <param name="StickySeconds">條件消失後警示還要保留多久（秒）。</param>
+public sealed record ProviderAlert(Engine.EngineAlert Alert, double StickySeconds = 30);
+
 /// <summary>所有 provider 共用的裝置登錄表。</summary>
 public sealed class HardwareRegistry
 {

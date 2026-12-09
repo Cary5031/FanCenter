@@ -81,8 +81,16 @@
                     </c:HudPanel.HeaderRight>
                     <StackPanel>
                         <CheckBox Content="啟用 MSI 筆電 EC 風扇／效能模式控制" IsChecked="{Binding EnableMsiEcControl}" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,0"
+                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,16"
                                    Text="透過 MSI WMI 介面寫入 EC 風扇曲線與效能模式。原始曲線會先備份，結束或當機後都會還原。請勿同時使用 MSI Center 調整風扇。" />
+
+                        <CheckBox Content="允許控制 Minisforum AI X1 Pro 的 EC 風扇（主風扇、副風扇）" IsChecked="{Binding EnableMinisforumEcControl}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,16"
+                                   Text="經由 PawnIO 改寫 EC 的風扇轉速表（只寫已驗證的轉速位元組，門檻溫度簽章不符就不寫）。副風扇負責記憶體與 SSD；主風扇只會調高、不低於 BIOS 預設。交還或結束時寫回 BIOS 預設。關閉時只讀取溫度與轉速表。X1Pro-FanControl 執行中時一律只監看。" />
+
+                        <CheckBox Content="允許調整 CPU 功耗上限（Ryzen SMU：STAPM／Fast／Slow）" IsChecked="{Binding EnableRyzenSmuControl}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,0"
+                                   Text="只支援 Ryzen AI 300（Strix Point），使用與 UXTU、RyzenAdj 相同的三個 SMU 指令，範圍 15–75 W。功耗上限預設「不管理」，要在「功耗」頁自己啟用；交還或結束時還原成原本的三個值。請勿同時用 UXTU 調整。" />
                     </StackPanel>
                 </c:HudPanel>
             </StackPanel>

@@ -115,6 +115,7 @@ public sealed partial class FanItemViewModel : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasDuty))]
+    [NotifyPropertyChangedFor(nameof(ShowRpm))]
     private double? _duty;
 
     [ObservableProperty]
@@ -194,6 +195,42 @@ public sealed partial class FanItemViewModel : ObservableObject
         HardwareMin = info.AllowsZero ? 0 : info.MinPercent;
         HardwareMax = Math.Max(HardwareMin, info.MaxPercent);
         TemperatureSensors = temperatureSensors;
+        _coolingSensors = CoolingSensors(info, layout);
+    }
+
+    private readonly IReadOnlyList<(string Id, string Name, Color Color)> _coolingSensors;
+
+    /// <summary>
+    /// 宣告了冷卻對象的風扇（例如 EC 副風扇顧記憶體與 SSD）在自動／手動模式時，趨勢圖畫它負責的溫度，
+    /// 而不是所在裝置（主機板）上的溫度。記憶體模組、SSD 每個一條線，其餘角色取最好的一個。
+    /// </summary>
+    private static IReadOnlyList<(string Id, string Name, Color Color)> CoolingSensors(FanInfo info, HardwareLayout layout)
+    {
+        var list = new List<(string Id, string Name, Color Color)>();
+        foreach (var role in info.CoolingRoles ?? Array.Empty<SensorRole>())
+        {
+            var sensors = layout.Devices
+                .OrderBy(d => d.Kind == DeviceKind.Cpu ? 0 : 1)
+                .Select(d => d.Role(role))
+                .OfType<SensorInfo>()
+                .ToList();
+            if (role is SensorRole.MemoryModuleTemperature or SensorRole.StorageTemperature)
+            {
+                var ordered = sensors.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase).ToList();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    var name = role == SensorRole.MemoryModuleTemperature ? ordered[i].Name : ordered.Count > 1 ? $"SSD {i + 1}" : "SSD";
+                    var color = Ui.RoleColor(role);
+                    list.Add((ordered[i].Id, name, i % 2 == 0 ? color : Color.FromRgb((byte)((color.R + 255) / 2), (byte)((color.G + 255) / 2), (byte)((color.B + 255) / 2))));
+                }
+            }
+            else if (sensors.FirstOrDefault() is { } best)
+            {
+                list.Add((best.Id, Ui.RoleShort(role), Ui.RoleColor(role)));
+            }
+        }
+
+        return list.Take(4).ToList();
     }
 
     public FanInfo Info { get; }
@@ -209,8 +246,14 @@ public sealed partial class FanItemViewModel : ObservableObject
 
     public bool CanControl => Info.CanControl;
 
+    /// <summary>無法控制時的說明（provider 有提供原因就用它，例如另一套溫控程式正在控制）。</summary>
+    public string ReadOnlyText => Info.ReadOnlyReason ?? "此風扇只能監控轉速：硬體沒有提供軟體控制介面（或尚未在設定中啟用實驗性控制）。";
+
     /// <summary>工作週期未知時（例如 EC 讀值與轉速矛盾）不顯示百分比標籤。</summary>
     public bool HasDuty => Duty is not null;
+
+    /// <summary>沒有轉速計的風扇（例如 Minisforum EC 只有轉速表）不顯示「-- RPM」；兩者都沒有時才顯示。</summary>
+    public bool ShowRpm => Info.RpmSensorId is not null || !HasDuty;
 
     public double HardwareMin { get; }
 
@@ -229,6 +272,8 @@ public sealed partial class FanItemViewModel : ObservableObject
         FanControlMode.Manual => "固定轉速。溫度達硬體極限時仍會強制全速。",
         FanControlMode.Curve => "依單一溫度感測器的曲線決定轉速，降溫時有遲滯避免來回切換。",
         FanControlMode.Smart => "多個溫度條件同時預測與前饋，取最需要散熱的條件決定轉速；模型會持續學習這台機器的散熱特性。",
+        _ when Info.FailsafePercent is not null =>
+            "交還硬體的原廠自動控制（BIOS 風扇表）。原廠控制顧不到這顆風扇負責的溫度（例如記憶體模組），所以溫度到達極限時 FanCenter 仍會暫時接手全速，降溫後再交還；建議改用智慧控溫。",
         _ => "交還硬體／驅動程式的原廠自動控制。",
     };
 
@@ -449,6 +494,16 @@ public sealed partial class FanItemViewModel : ObservableObject
             case FanControlMode.Curve when CurveSensor is not null:
                 yield return (CurveSensor.Id, "曲線輸入", Ui.CoreColor);
                 yield break;
+        }
+
+        if (_coolingSensors.Count > 0)
+        {
+            foreach (var sensor in _coolingSensors)
+            {
+                yield return sensor;
+            }
+
+            yield break;
         }
 
         if (_device is null)

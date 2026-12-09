@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FanCenter.Core.Diagnostics;
 using FanCenter.Core.Hardware.Windows;
 using FanCenter.Core.Model;
@@ -6,14 +7,21 @@ using LibreHardwareMonitor.Hardware;
 namespace FanCenter.Core.Hardware.Lhm;
 
 /// <summary>
-/// 透過 LibreHardwareMonitorLib 取得 CPU／GPU／主機板 Super I/O／儲存裝置等感測器，
+/// 透過 LibreHardwareMonitorLib 取得 CPU／GPU／主機板 Super I/O／記憶體模組等感測器，
 /// 以及 GPU 與主機板的風扇控制（IControl）。
+/// <para>
+/// 儲存裝置不經 LHM（它的 DiskInfoToolkit 列舉磁碟時偶爾會讓整個行程當掉），改由 <see cref="NvmeStorageProvider"/> 讀取。
+/// 記憶體模組（DIMM／SODIMM 的 SPD 溫度）由 LHM 在背景偵測，可能在啟動幾秒後才出現，到時再於控制執行緒上加入。
+/// </para>
 /// </summary>
 public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
 {
     private readonly ILogSink _log;
     private readonly bool _watchDisplay;
     private readonly List<Binding> _bindings = new();
+    private readonly ConcurrentQueue<IHardware> _added = new();
+    private readonly HashSet<IHardware> _bound = new();
+    private readonly Dictionary<string, int> _ordinals = new();
     private Computer? _computer;
     private HardwareRegistry? _registry;
     private DisplayStateMonitor? _display;
@@ -43,12 +51,15 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             IsGpuEnabled = true,
             IsMotherboardEnabled = true,
             IsControllerEnabled = true,
-            IsStorageEnabled = true,
+            IsStorageEnabled = false,
             IsPsuEnabled = true,
-            IsMemoryEnabled = false,
+            IsMemoryEnabled = true,
             IsNetworkEnabled = false,
             IsBatteryEnabled = false,
         };
+
+        // 記憶體模組可能由 LHM 的背景工作在幾秒後才加入：事件在別的執行緒觸發，只排入佇列，由 Update 在控制執行緒處理
+        computer.HardwareAdded += hw => _added.Enqueue(hw);
         computer.Open();
         _computer = computer;
 
@@ -61,16 +72,13 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             }
         }
 
-        var ordinals = new Dictionary<string, int>();
         foreach (var hw in computer.Hardware)
         {
-            Bind(hw, null, registry, ordinals);
+            BindTop(hw, registry);
         }
 
         Update(DateTime.UtcNow);
-        var sensorCount = _bindings.Sum(b => b.Sensors.Count);
-        var fanCount = _bindings.Sum(b => b.Device.Fans.Count(f => f is LhmFanChannel));
-        _status = $"{_bindings.Count} 個硬體元件、{sensorCount} 個感測器、{fanCount} 個可控風扇";
+        _status = BuildStatus();
 
         // 沒有 PawnIO 驅動時 LHM 讀不到 CPU 內部暫存器（溫度、功耗）：在來源狀態說明，而不是每次都發警示
         var cpus = _bindings.Where(b => b.Hardware.HardwareType == HardwareType.Cpu).ToList();
@@ -85,6 +93,15 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         }
     }
 
+    private string BuildStatus()
+    {
+        var sensorCount = _bindings.Sum(b => b.Sensors.Count);
+        var fanCount = _bindings.Sum(b => b.Device.Fans.Count(f => f is LhmFanChannel));
+        var dimms = _bindings.Count(b => b.Sensors.Any(p => p.Dst.Role == SensorRole.MemoryModuleTemperature));
+        return $"{_bindings.Count} 個硬體元件、{sensorCount} 個感測器、{fanCount} 個可控風扇"
+               + (dimms > 0 ? $"、{dimms} 條記憶體模組有溫度感測器" : string.Empty);
+    }
+
     private static void UpdateTree(IHardware hw)
     {
         hw.Update();
@@ -94,9 +111,53 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         }
     }
 
-    private void Bind(IHardware hw, Device? parentDevice, HardwareRegistry registry, Dictionary<string, int> ordinals)
+    private void BindTop(IHardware hw, HardwareRegistry registry)
     {
-        var device = parentDevice ?? CreateDevice(hw, registry, ordinals);
+        if (_bound.Add(hw))
+        {
+            Bind(hw, null, registry);
+        }
+    }
+
+    /// <summary>處理 LHM 在背景加入的硬體（例如稍後才偵測到的記憶體模組）。</summary>
+    private void BindAdded()
+    {
+        if (_registry is null || _added.IsEmpty)
+        {
+            return;
+        }
+
+        var any = false;
+        while (_added.TryDequeue(out var hw))
+        {
+            if (_bound.Contains(hw))
+            {
+                continue;
+            }
+
+            try
+            {
+                UpdateTree(hw);
+                UpdateTree(hw);
+                BindTop(hw, _registry);
+                any = true;
+                _log.Info($"[{Name}] 偵測到新的硬體：{hw.Name}（{hw.HardwareType}）");
+            }
+            catch (Exception ex)
+            {
+                _log.Warn($"[{Name}] 加入 {hw.Name} 失敗", ex);
+            }
+        }
+
+        if (any)
+        {
+            _status = BuildStatus();
+        }
+    }
+
+    private void Bind(IHardware hw, Device? parentDevice, HardwareRegistry registry)
+    {
+        var device = parentDevice ?? CreateDevice(hw, registry, _ordinals);
         var scope = parentDevice is null ? string.Empty : DeviceKeys.Slug(hw.Name) + "/";
         var binding = new Binding(hw, device, scope);
         _bindings.Add(binding);
@@ -104,7 +165,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
 
         foreach (var sub in hw.SubHardware)
         {
-            Bind(sub, device, registry, ordinals);
+            Bind(sub, device, registry);
         }
     }
 
@@ -120,12 +181,15 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             }
 
             binding.Known.Add(s);
-            var sensor = new Sensor(
-                $"{device.Id}/{binding.Scope}{s.SensorType.ToString().ToLowerInvariant()}/{s.Index}",
-                s.Name,
-                MapKind(s.SensorType),
-                device,
-                Name)
+
+            // LHM 偶爾讓同類型的兩個感測器共用索引（例如 NVIDIA 的「GPU Bus」與「GPU Memory」負載）：後者加上名稱區分
+            var id = $"{device.Id}/{binding.Scope}{s.SensorType.ToString().ToLowerInvariant()}/{s.Index}";
+            if (device.Sensors.Any(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase)))
+            {
+                id = $"{id}-{DeviceKeys.Slug(s.Name)}";
+            }
+
+            var sensor = new Sensor(id, s.Name, MapKind(s.SensorType), device, Name)
             {
                 CustomUnit = s.SensorType == SensorType.SmallData ? "MB" : null,
             };
@@ -235,6 +299,12 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             case SensorType.Temperature when s.Name.Contains("Distance to TjMax", StringComparison.OrdinalIgnoreCase):
                 return false;
             case SensorType.Data or SensorType.SmallData when hwType == HardwareType.Storage:
+                return false;
+
+            // 記憶體模組 SPD 的固定設定值（解析度、下限）不是讀數，只留真正的溫度與上限
+            case SensorType.Temperature when hwType == HardwareType.Memory
+                                             && (s.Name.Contains("Resolution", StringComparison.OrdinalIgnoreCase)
+                                                 || s.Name.Contains("Low Limit", StringComparison.OrdinalIgnoreCase)):
                 return false;
         }
 
@@ -347,6 +417,15 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
 
                 break;
 
+            case HardwareType.Memory:
+                // DIMM／SODIMM 的 SPD 溫度感測器（LHM 命名為「DIMM #n」）；其餘是 SPD 裡的固定門檻
+                if (s.SensorType == SensorType.Temperature && n.StartsWith("dimm", StringComparison.Ordinal))
+                {
+                    Set(SensorRole.MemoryModuleTemperature, 1);
+                }
+
+                break;
+
             case HardwareType.Motherboard:
             case HardwareType.SuperIO:
             case HardwareType.EmbeddedController:
@@ -428,6 +507,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             return;
         }
 
+        BindAdded();
         TrackDisplay();
         var pollAll = _pollAllNext;
         _pollAllNext = false;
