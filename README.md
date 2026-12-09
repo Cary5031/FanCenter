@@ -8,6 +8,17 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 
 ---
 
+## 下載
+
+**[下載 FanCenter.exe（最新版）](https://github.com/Cary5031/FanCenter/releases/latest/download/FanCenter.exe)**
+
+預先編譯好的單一執行檔（約 71 MB，Windows 10／11 x64），內含 .NET 執行環境與 PawnIO 安裝程式，下載後直接執行即可，不需安裝其他程式；啟動時會要求系統管理員權限。各版本的更新內容與 SHA-256 雜湊值見 [Releases](https://github.com/Cary5031/FanCenter/releases)。
+
+- 本儲存庫為私有，下載前需以有存取權限的 GitHub 帳號登入。
+- 執行檔沒有程式碼簽章，第一次執行時 Windows SmartScreen 可能顯示「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」即可。
+
+---
+
 ## 功能
 
 | 類別 | 內容 |
@@ -51,6 +62,8 @@ dotnet test FanCenter.sln -c Release
 - 命令列：`src\FanCenter.Cli\bin\x64\Release\net9.0-windows\fancenter.exe`
 
 ### 單一執行檔
+
+不想自行建置時，可直接從〈下載〉取得預先編譯好的版本。自行建置：
 
 ```powershell
 dotnet publish src\FanCenter.App\FanCenter.App.csproj -c Release -p:PublishProfile=SingleFile
