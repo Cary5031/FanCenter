@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>FanCenter.Cli</RootNamespace>
+    <AssemblyName>fancenter</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FanCenter.Core\FanCenter.Core.csproj" />
+  </ItemGroup>
+
+</Project>

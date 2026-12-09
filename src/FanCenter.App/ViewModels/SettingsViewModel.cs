@@ -1,0 +1,253 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Reflection;
+using System.Windows;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using FanCenter.App.Controls;
+using FanCenter.App.Infrastructure;
+using FanCenter.Core.Config;
+using FanCenter.Core.Diagnostics;
+using FanCenter.Core.Engine;
+
+namespace FanCenter.App.ViewModels;
+
+/// <summary>設定頁。</summary>
+public sealed partial class SettingsViewModel : ObservableObject, IPage
+{
+    private const int MaxLogRows = 200;
+    private readonly AppHost _host;
+    private bool _loading;
+
+    [ObservableProperty]
+    private double _pollIntervalMs = 1000;
+
+    [ObservableProperty]
+    private double _ambientTemperature = 26;
+
+    [ObservableProperty]
+    private bool _learningEnabled = true;
+
+    [ObservableProperty]
+    private bool _restorePowerOnExit = true;
+
+    [ObservableProperty]
+    private bool _enableMsiEcControl;
+
+    [ObservableProperty]
+    private bool _minimizeToTray = true;
+
+    [ObservableProperty]
+    private bool _startMinimized;
+
+    [ObservableProperty]
+    private bool _autostart;
+
+    [ObservableProperty]
+    private string _autostartMessage = string.Empty;
+
+    [ObservableProperty]
+    private string _modelText = string.Empty;
+
+    [ObservableProperty]
+    private bool _restartNeeded;
+
+    public SettingsViewModel(AppHost host)
+    {
+        _host = host;
+        foreach (var entry in host.Log.Recent.Reverse().Take(MaxLogRows))
+        {
+            Logs.Add(new LogRowViewModel(entry));
+        }
+
+        host.Log.EntryAdded += entry => Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            Logs.Insert(0, new LogRowViewModel(entry));
+            while (Logs.Count > MaxLogRows)
+            {
+                Logs.RemoveAt(Logs.Count - 1);
+            }
+        });
+
+        if (!host.Simulated)
+        {
+            _loading = true;
+            Autostart = Infrastructure.Autostart.IsEnabled();
+            _loading = false;
+        }
+    }
+
+    public ObservableCollection<ProviderRowViewModel> Providers { get; } = new();
+
+    public ObservableCollection<LogRowViewModel> Logs { get; } = new();
+
+    public bool CanAutostart => !_host.Simulated;
+
+    public string DataDirectory => _host.Store.Directory;
+
+    public string VersionText => $"版本 {Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0"} · .NET {Environment.Version.ToString(2)}"
+                                 + (_host.Simulated ? " · 模擬硬體" : string.Empty);
+
+    public string PollIntervalText => $"{PollIntervalMs / 1000:0.0#} 秒";
+
+    /// <summary>結束整個程式（由 App 處理）。</summary>
+    public event Action? ExitRequested;
+
+    partial void OnPollIntervalMsChanged(double value)
+    {
+        OnPropertyChanged(nameof(PollIntervalText));
+        Edit(c => c.PollIntervalMs = (int)Math.Round(value));
+    }
+
+    partial void OnAmbientTemperatureChanged(double value) => Edit(c => c.AmbientTemperature = Math.Round(value));
+
+    partial void OnLearningEnabledChanged(bool value) => Edit(c => c.LearningEnabled = value);
+
+    partial void OnRestorePowerOnExitChanged(bool value) => Edit(c => c.RestorePowerOnExit = value);
+
+    partial void OnEnableMsiEcControlChanged(bool value)
+    {
+        if (!_loading)
+        {
+            RestartNeeded = true;
+        }
+
+        Edit(c => c.EnableMsiEcControl = value);
+    }
+
+    partial void OnMinimizeToTrayChanged(bool value) => Edit(c => c.MinimizeToTray = value);
+
+    partial void OnStartMinimizedChanged(bool value) => Edit(c => c.StartMinimized = value);
+
+    partial void OnAutostartChanged(bool value)
+    {
+        if (_loading || !CanAutostart)
+        {
+            return;
+        }
+
+        var (ok, message) = value ? Infrastructure.Autostart.Enable() : Infrastructure.Autostart.Disable();
+        AutostartMessage = message;
+        if (!ok)
+        {
+            _loading = true;
+            Autostart = !value;
+            _loading = false;
+        }
+    }
+
+    [RelayCommand]
+    private void ResetLearning()
+    {
+        var answer = MessageBox.Show(
+            "清除所有學習到的熱模型？\n智慧控溫會改用預設模型，並在使用中重新學習這台電腦的散熱特性。",
+            "FanCenter",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (answer == MessageBoxResult.OK)
+        {
+            _host.Engine.ResetLearning();
+        }
+    }
+
+    [RelayCommand]
+    private void OpenDataFolder() => OpenFolder(_host.Store.Directory);
+
+    [RelayCommand]
+    private void OpenLogFolder() => OpenFolder(_host.Store.LogDirectory);
+
+    [RelayCommand]
+    private void Exit() => ExitRequested?.Invoke();
+
+    private static void OpenFolder(string path)
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(path);
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void Edit(Action<AppConfig> change)
+    {
+        if (!_loading)
+        {
+            _host.Mutate((c, _) => change(c));
+        }
+    }
+
+    public void Rebuild(HardwareLayout layout, AppConfig config)
+    {
+        Providers.Clear();
+        foreach (var p in layout.Providers)
+        {
+            Providers.Add(new ProviderRowViewModel(p.Name, p.Status, p.Active ? Tone.Teal : Tone.Mute, p.Active ? "運作中" : "未啟用"));
+        }
+
+        ApplyConfig(config, reload: true);
+    }
+
+    public void ApplyConfig(AppConfig config, bool reload)
+    {
+        if (!reload)
+        {
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            PollIntervalMs = config.PollIntervalMs;
+            AmbientTemperature = config.AmbientTemperature;
+            LearningEnabled = config.LearningEnabled;
+            RestorePowerOnExit = config.RestorePowerOnExit;
+            EnableMsiEcControl = config.EnableMsiEcControl;
+            MinimizeToTray = config.MinimizeToTray;
+            StartMinimized = config.StartMinimized;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    public void Update(EngineSnapshot snapshot)
+    {
+        var count = _host.Models.Count;
+        ModelText = count == 0 ? "尚未學習任何熱模型" : $"已保存 {count} 個熱模型";
+    }
+}
+
+public sealed record ProviderRowViewModel(string Name, string Status, Tone Tone, string StateText);
+
+public sealed class LogRowViewModel
+{
+    public LogRowViewModel(LogEntry entry)
+    {
+        Time = entry.Time.ToString("HH:mm:ss", Ui.Inv);
+        Message = entry.Message;
+        Tone = entry.Level switch
+        {
+            LogLevel.Error => Tone.Red,
+            LogLevel.Warning => Tone.Amber,
+            _ => Tone.Mute,
+        };
+        Level = entry.Level switch
+        {
+            LogLevel.Error => "錯誤",
+            LogLevel.Warning => "警告",
+            _ => "訊息",
+        };
+    }
+
+    public string Time { get; }
+
+    public string Message { get; }
+
+    public string Level { get; }
+
+    public Tone Tone { get; }
+}

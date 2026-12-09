@@ -1,0 +1,96 @@
+namespace FanCenter.Core.Model;
+
+/// <summary>感測器種類（決定單位與顯示方式）。</summary>
+public enum SensorKind
+{
+    Temperature,
+    Fan,
+    Control,
+    Power,
+    Load,
+    Clock,
+    Voltage,
+    Current,
+    Energy,
+    Data,
+    Level,
+    Other,
+}
+
+/// <summary>裝置種類。</summary>
+public enum DeviceKind
+{
+    Cpu,
+    Gpu,
+    Motherboard,
+    Laptop,
+    Memory,
+    Storage,
+    Cooler,
+    Psu,
+    Other,
+}
+
+/// <summary>
+/// 感測器的語意角色。智慧控溫與儀表板依「角色」自動找到對應的感測器，
+/// 不需要依賴各家驅動程式不同的命名方式。
+/// </summary>
+public enum SensorRole
+{
+    None = 0,
+    CpuTemperature,
+    CpuPower,
+    CpuLoad,
+    GpuCoreTemperature,
+    GpuHotSpotTemperature,
+    GpuMemoryTemperature,
+    GpuPower,
+    GpuLoad,
+    GpuMemoryControllerLoad,
+    GpuThrottleReasons,
+    SystemTemperature,
+    StorageTemperature,
+
+    /// <summary>GPU 的 PnP 電源狀態（0＝D0 運作 … 3＝D3 休眠），讀取不會喚醒裝置。</summary>
+    GpuPowerState,
+}
+
+public static class SensorUnits
+{
+    public static string Of(SensorKind kind) => kind switch
+    {
+        SensorKind.Temperature => "°C",
+        SensorKind.Fan => "RPM",
+        SensorKind.Control => "%",
+        SensorKind.Power => "W",
+        SensorKind.Load => "%",
+        SensorKind.Clock => "MHz",
+        SensorKind.Voltage => "V",
+        SensorKind.Current => "A",
+        SensorKind.Energy => "mWh",
+        SensorKind.Data => "GB",
+        SensorKind.Level => "%",
+        _ => "",
+    };
+}
+
+public static class SensorRoleNames
+{
+    public static string Of(SensorRole role) => role switch
+    {
+        SensorRole.CpuTemperature => "CPU 溫度",
+        SensorRole.CpuPower => "CPU 功耗",
+        SensorRole.CpuLoad => "CPU 負載",
+        SensorRole.GpuCoreTemperature => "GPU 核心",
+        SensorRole.GpuHotSpotTemperature => "GPU 熱點",
+        SensorRole.GpuMemoryTemperature => "顯示記憶體",
+        SensorRole.GpuPower => "GPU 功耗",
+        SensorRole.GpuLoad => "GPU 負載",
+        SensorRole.GpuMemoryControllerLoad => "記憶體控制器",
+        SensorRole.GpuThrottleReasons => "降頻原因",
+        SensorRole.SystemTemperature => "系統溫度",
+        SensorRole.StorageTemperature => "儲存裝置",
+        SensorRole.GpuPowerState => "電源狀態",
+        _ => "",
+    };
+}

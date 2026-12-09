@@ -1,0 +1,81 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ═══════════ 色彩（深空 HUD） ═══════════ -->
+    <Color x:Key="BgColor">#05080F</Color>
+    <Color x:Key="PanelColor">#0A1120</Color>
+    <Color x:Key="Panel2Color">#0E1828</Color>
+    <Color x:Key="Panel3Color">#13213A</Color>
+    <Color x:Key="LineColor">#163049</Color>
+    <Color x:Key="Line2Color">#1F4466</Color>
+    <Color x:Key="CyanColor">#00E5FF</Color>
+    <Color x:Key="TealColor">#00FFC6</Color>
+    <Color x:Key="VioletColor">#8C6CFF</Color>
+    <Color x:Key="AmberColor">#FFB547</Color>
+    <Color x:Key="RedColor">#FF4D6D</Color>
+    <Color x:Key="TextColor">#E6F7FF</Color>
+    <Color x:Key="TextDimColor">#7FA3C0</Color>
+    <Color x:Key="TextMuteColor">#4A6A85</Color>
+
+    <SolidColorBrush x:Key="BgBrush" Color="{StaticResource BgColor}" />
+    <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource PanelColor}" />
+    <SolidColorBrush x:Key="Panel2Brush" Color="{StaticResource Panel2Color}" />
+    <SolidColorBrush x:Key="Panel3Brush" Color="{StaticResource Panel3Color}" />
+    <SolidColorBrush x:Key="LineBrush" Color="{StaticResource LineColor}" />
+    <SolidColorBrush x:Key="Line2Brush" Color="{StaticResource Line2Color}" />
+    <SolidColorBrush x:Key="CyanBrush" Color="{StaticResource CyanColor}" />
+    <SolidColorBrush x:Key="TealBrush" Color="{StaticResource TealColor}" />
+    <SolidColorBrush x:Key="VioletBrush" Color="{StaticResource VioletColor}" />
+    <SolidColorBrush x:Key="AmberBrush" Color="{StaticResource AmberColor}" />
+    <SolidColorBrush x:Key="RedBrush" Color="{StaticResource RedColor}" />
+    <SolidColorBrush x:Key="TextBrush" Color="{StaticResource TextColor}" />
+    <SolidColorBrush x:Key="TextDimBrush" Color="{StaticResource TextDimColor}" />
+    <SolidColorBrush x:Key="TextMuteBrush" Color="{StaticResource TextMuteColor}" />
+    <SolidColorBrush x:Key="CyanSoftBrush" Color="#2600E5FF" />
+    <SolidColorBrush x:Key="CyanFaintBrush" Color="#1200E5FF" />
+    <SolidColorBrush x:Key="HoverBrush" Color="#1A00E5FF" />
+    <SolidColorBrush x:Key="TransparentBrush" Color="Transparent" />
+
+    <LinearGradientBrush x:Key="CyanGradient" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Color="{StaticResource TealColor}" Offset="0" />
+        <GradientStop Color="{StaticResource CyanColor}" Offset="1" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="PrimaryButtonBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#00FFC6" Offset="0" />
+        <GradientStop Color="#00C8FF" Offset="1" />
+    </LinearGradientBrush>
+
+    <!-- 背景：細網格＋兩團微光 -->
+    <DrawingBrush x:Key="GridBrush" TileMode="Tile" Viewport="0,0,40,40" ViewportUnits="Absolute" Stretch="None">
+        <DrawingBrush.Drawing>
+            <GeometryDrawing>
+                <GeometryDrawing.Pen>
+                    <Pen Brush="#0D1A2A" Thickness="1" />
+                </GeometryDrawing.Pen>
+                <GeometryDrawing.Geometry>
+                    <GeometryGroup>
+                        <LineGeometry StartPoint="0,0" EndPoint="40,0" />
+                        <LineGeometry StartPoint="0,0" EndPoint="0,40" />
+                    </GeometryGroup>
+                </GeometryDrawing.Geometry>
+            </GeometryDrawing>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
+    <RadialGradientBrush x:Key="GlowCyanBrush" Center="0.15,0.05" GradientOrigin="0.15,0.05" RadiusX="0.7" RadiusY="0.6">
+        <GradientStop Color="#2200E5FF" Offset="0" />
+        <GradientStop Color="#0000E5FF" Offset="1" />
+    </RadialGradientBrush>
+
+    <RadialGradientBrush x:Key="GlowVioletBrush" Center="0.95,1" GradientOrigin="0.95,1" RadiusX="0.6" RadiusY="0.6">
+        <GradientStop Color="#1C8C6CFF" Offset="0" />
+        <GradientStop Color="#008C6CFF" Offset="1" />
+    </RadialGradientBrush>
+
+    <!-- ═══════════ 字型 ═══════════ -->
+    <FontFamily x:Key="HudFont">Bahnschrift, Microsoft JhengHei UI, Segoe UI</FontFamily>
+    <FontFamily x:Key="UiFont">Microsoft JhengHei UI, Bahnschrift, Segoe UI</FontFamily>
+    <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+</ResourceDictionary>

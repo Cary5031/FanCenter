@@ -1,0 +1,173 @@
+<UserControl x:Class="FanCenter.App.Views.PowerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:FanCenter.App.Controls">
+
+    <UserControl.Resources>
+        <Style x:Key="RowLabel" TargetType="TextBlock" BasedOn="{StaticResource Text.Label}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Width" Value="150" />
+        </Style>
+        <Style x:Key="RowValue" TargetType="TextBlock" BasedOn="{StaticResource Text.Metric}">
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextAlignment" Value="Right" />
+            <Setter Property="Width" Value="76" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <StackPanel Margin="0,0,4,0">
+
+                <!-- ═══════════ 功耗上限 ═══════════ -->
+                <ItemsControl ItemsSource="{Binding Limits}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <c:HudPanel Header="{Binding Name}" Code="{Binding DeviceName}" Accent="{StaticResource AmberBrush}" Margin="0,0,0,16">
+                                <c:HudPanel.HeaderRight>
+                                    <c:Chip Content="{Binding StateText}" Tone="{Binding StateTone}" />
+                                </c:HudPanel.HeaderRight>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="11*" />
+                                        <ColumnDefinition Width="22" />
+                                        <ColumnDefinition Width="10*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel>
+                                        <!-- 大數字 -->
+                                        <UniformGrid Columns="2">
+                                            <StackPanel>
+                                                <TextBlock Text="目前功耗" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock FontFamily="{StaticResource HudFont}">
+                                                    <Run Text="{Binding Draw, Mode=OneWay, Converter={StaticResource Num}}" FontSize="34" FontWeight="SemiBold" Foreground="{StaticResource AmberBrush}" />
+                                                    <Run Text="W" FontSize="14" Foreground="{StaticResource TextDimBrush}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <StackPanel>
+                                                <TextBlock Text="功耗上限" Style="{StaticResource Text.Caption}" />
+                                                <TextBlock FontFamily="{StaticResource HudFont}">
+                                                    <Run Text="{Binding CurrentLimit, Mode=OneWay, Converter={StaticResource Num}}" FontSize="34" FontWeight="SemiBold" />
+                                                    <Run Text="W" FontSize="14" Foreground="{StaticResource TextDimBrush}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </UniformGrid>
+                                        <c:GlowBar Margin="0,8,0,0" BarHeight="7" Minimum="0" Maximum="{Binding MaxWatts}" Value="{Binding Draw}" Marker="{Binding CurrentLimit}"
+                                                   AccentColor="#FFB547" MarkerColor="#FF4D6D" />
+                                        <TextBlock Text="{Binding RangeText}" Style="{StaticResource Text.Caption}" Margin="0,6,0,0" />
+
+                                        <Rectangle Style="{StaticResource Divider}" />
+                                        <UniformGrid Columns="3" IsEnabled="{Binding CanControl}">
+                                            <RadioButton Style="{StaticResource Segment}" Content="不管理" GroupName="{Binding Id}"
+                                                         IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=Unmanaged}" />
+                                            <RadioButton Style="{StaticResource Segment}" Content="固定上限" GroupName="{Binding Id}"
+                                                         IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=Manual}" />
+                                            <RadioButton Style="{StaticResource Segment}" Content="智慧調節" GroupName="{Binding Id}" Margin="0"
+                                                         IsChecked="{Binding Mode, Converter={StaticResource EnumEquals}, ConverterParameter=Smart}" />
+                                        </UniformGrid>
+                                        <TextBlock Text="{Binding ModeDescription}" Style="{StaticResource Text.Caption}" FontSize="12" TextWrapping="Wrap" TextTrimming="None" Margin="0,10,0,4" />
+
+                                        <StackPanel IsEnabled="{Binding CanControl}" Visibility="{Binding Mode, Converter={StaticResource Visible}, ConverterParameter='=Manual|Smart'}" Margin="0,8,0,0">
+                                            <DockPanel>
+                                                <TextBlock Text="{Binding LimitLabel}" Style="{StaticResource RowLabel}" />
+                                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}">
+                                                    <Run Text="{Binding LimitWatts, Mode=OneWay, StringFormat='0'}" />
+                                                    <Run Text="W" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                                                </TextBlock>
+                                                <Slider Minimum="{Binding MinWatts}" Maximum="{Binding MaxWatts}" Value="{Binding LimitWatts}"
+                                                        TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                                            </DockPanel>
+                                            <StackPanel Visibility="{Binding Mode, Converter={StaticResource Visible}, ConverterParameter='=Smart'}">
+                                                <DockPanel Margin="0,8,0,0">
+                                                    <TextBlock Text="最低可降到" Style="{StaticResource RowLabel}" />
+                                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}">
+                                                        <Run Text="{Binding SmartMinWatts, Mode=OneWay, StringFormat='0'}" />
+                                                        <Run Text="W" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                                                    </TextBlock>
+                                                    <Slider Minimum="{Binding MinWatts}" Maximum="{Binding MaxWatts}" Value="{Binding SmartMinWatts}"
+                                                            TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                                                </DockPanel>
+                                                <DockPanel Margin="0,8,0,0">
+                                                    <TextBlock Text="溫度餘裕" Style="{StaticResource RowLabel}" />
+                                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}">
+                                                        <Run Text="{Binding SmartBand, Mode=OneWay, StringFormat='0.0'}" />
+                                                        <Run Text="°C" FontSize="11" Foreground="{StaticResource TextDimBrush}" />
+                                                    </TextBlock>
+                                                    <Slider Minimum="0" Maximum="5" Value="{Binding SmartBand}" TickFrequency="0.5" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                                                </DockPanel>
+                                                <TextBlock Text="溫度超過「目標＋餘裕」且風扇已到上限時才降功耗；餘裕越大，越少介入。"
+                                                           Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="150,6,0,0" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <TextBlock Text="{Binding Status}" Style="{StaticResource Text.Caption}" FontSize="12" Foreground="{StaticResource TextDimBrush}" Margin="0,12,0,0" TextWrapping="Wrap" TextTrimming="None" />
+                                        <TextBlock Text="{Binding Error}" Foreground="{StaticResource RedBrush}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                   Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+                                    </StackPanel>
+
+                                    <Rectangle Grid.Column="1" Width="1" Fill="{StaticResource LineBrush}" HorizontalAlignment="Center" />
+
+                                    <c:TimeSeriesChart Grid.Column="2" MinHeight="250" Series="{Binding ChartSeries}" Now="{Binding ChartNow}" WindowSeconds="300"
+                                                       LeftUnit="W" LeftMinimum="0" />
+                                </Grid>
+                            </c:HudPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <!-- ═══════════ 效能模式 ═══════════ -->
+                <ItemsControl ItemsSource="{Binding Modes}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <c:HudPanel Header="{Binding Name}" Code="{Binding DeviceName}" Accent="{StaticResource VioletBrush}" Margin="0,0,0,16">
+                                <c:HudPanel.HeaderRight>
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="目前" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <c:Chip Content="{Binding CurrentText}" Tone="Violet" />
+                                    </StackPanel>
+                                </c:HudPanel.HeaderRight>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Description}" Style="{StaticResource Text.Caption}" FontSize="12" TextWrapping="Wrap" TextTrimming="None" Margin="0,0,0,12"
+                                               Visibility="{Binding Description, Converter={StaticResource Visible}}" />
+                                    <Border Background="#14FFB547" BorderBrush="#55FFB547" BorderThickness="1" CornerRadius="2" Padding="12,8" Margin="0,0,0,12"
+                                            Visibility="{Binding ReadOnlyReason, Converter={StaticResource Visible}}">
+                                        <TextBlock Text="{Binding ReadOnlyReason}" Foreground="{StaticResource AmberBrush}" FontSize="12" TextWrapping="Wrap" />
+                                    </Border>
+                                    <ItemsControl ItemsSource="{Binding Options}" IsEnabled="{Binding CanControl}" Focusable="False">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <RadioButton Style="{StaticResource Segment}" GroupName="{Binding Group}" IsChecked="{Binding IsSelected}"
+                                                             ToolTip="{Binding Description}" Margin="0,0,6,6" MinWidth="96">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse Width="6" Height="6" Fill="{StaticResource VioletBrush}" Margin="0,0,7,0" VerticalAlignment="Center"
+                                                                 Visibility="{Binding IsCurrent, Converter={StaticResource Visible}}" />
+                                                        <TextBlock Text="{Binding Name}" />
+                                                    </StackPanel>
+                                                </RadioButton>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Style="{StaticResource Text.Caption}" Margin="0,4,0,0"
+                                               Text="紫點標示硬體目前的模式。切換過後再選「不管理」會立即還原為啟動時的模式；結束程式時也會還原（可在設定中關閉）。" />
+                                    <TextBlock Text="{Binding Error}" Foreground="{StaticResource RedBrush}" FontSize="12" Margin="0,6,0,0" TextWrapping="Wrap"
+                                               Visibility="{Binding Error, Converter={StaticResource Visible}}" />
+                                </StackPanel>
+                            </c:HudPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                    Visibility="{Binding IsEmpty, Converter={StaticResource Visible}}">
+            <TextBlock Text="沒有偵測到可調整功耗的裝置" FontSize="15" Foreground="{StaticResource TextDimBrush}" HorizontalAlignment="Center" />
+            <TextBlock Text="NVIDIA 顯示卡需要驅動程式提供 NVML；筆電效能模式需在設定中啟用實驗性 EC 控制。" Style="{StaticResource Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0" />
+        </StackPanel>
+    </Grid>
+</UserControl>

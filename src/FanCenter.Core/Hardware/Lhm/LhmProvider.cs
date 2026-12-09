@@ -1,0 +1,661 @@
+using FanCenter.Core.Diagnostics;
+using FanCenter.Core.Hardware.Windows;
+using FanCenter.Core.Model;
+using LibreHardwareMonitor.Hardware;
+
+namespace FanCenter.Core.Hardware.Lhm;
+
+/// <summary>
+/// 透過 LibreHardwareMonitorLib 取得 CPU／GPU／主機板 Super I/O／儲存裝置等感測器，
+/// 以及 GPU 與主機板的風扇控制（IControl）。
+/// </summary>
+public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
+{
+    private readonly ILogSink _log;
+    private readonly bool _watchDisplay;
+    private readonly List<Binding> _bindings = new();
+    private Computer? _computer;
+    private HardwareRegistry? _registry;
+    private DisplayStateMonitor? _display;
+    private bool _displayOff;
+    private bool _pollAllNext;
+    private string _status = "尚未啟動";
+
+    /// <param name="watchDisplay">螢幕關閉時降低只供顯示元件的讀取頻率（常駐程式使用；一次性的命令列量測不需要）。</param>
+    public LhmProvider(ILogSink log, bool watchDisplay = true)
+    {
+        _log = log;
+        _watchDisplay = watchDisplay;
+    }
+
+    public string Name => "LibreHardwareMonitor";
+
+    public string Status => _status;
+
+    public bool IsActive => _computer is not null;
+
+    public void Open(HardwareRegistry registry)
+    {
+        _registry = registry;
+        var computer = new Computer
+        {
+            IsCpuEnabled = true,
+            IsGpuEnabled = true,
+            IsMotherboardEnabled = true,
+            IsControllerEnabled = true,
+            IsStorageEnabled = true,
+            IsPsuEnabled = true,
+            IsMemoryEnabled = false,
+            IsNetworkEnabled = false,
+            IsBatteryEnabled = false,
+        };
+        computer.Open();
+        _computer = computer;
+
+        // LHM 的部分感測器要更新過才會「啟用」，先更新兩次再建立對應
+        for (var i = 0; i < 2; i++)
+        {
+            foreach (var hw in computer.Hardware)
+            {
+                UpdateTree(hw);
+            }
+        }
+
+        var ordinals = new Dictionary<string, int>();
+        foreach (var hw in computer.Hardware)
+        {
+            Bind(hw, null, registry, ordinals);
+        }
+
+        Update(DateTime.UtcNow);
+        var sensorCount = _bindings.Sum(b => b.Sensors.Count);
+        var fanCount = _bindings.Sum(b => b.Device.Fans.Count(f => f is LhmFanChannel));
+        _status = $"{_bindings.Count} 個硬體元件、{sensorCount} 個感測器、{fanCount} 個可控風扇";
+
+        // 沒有 PawnIO 驅動時 LHM 讀不到 CPU 內部暫存器（溫度、功耗）：在來源狀態說明，而不是每次都發警示
+        var cpus = _bindings.Where(b => b.Hardware.HardwareType == HardwareType.Cpu).ToList();
+        if (cpus.Count > 0 && !cpus.Any(b => b.Sensors.Any(p => p.Dst.Kind == SensorKind.Temperature && p.Dst.Value is not null)))
+        {
+            _status += "；讀不到 CPU 溫度（通常是未安裝 PawnIO 驅動），CPU 溫度改用筆電 EC 等其他來源";
+        }
+
+        if (_watchDisplay)
+        {
+            _display = new DisplayStateMonitor();
+        }
+    }
+
+    private static void UpdateTree(IHardware hw)
+    {
+        hw.Update();
+        foreach (var sub in hw.SubHardware)
+        {
+            UpdateTree(sub);
+        }
+    }
+
+    private void Bind(IHardware hw, Device? parentDevice, HardwareRegistry registry, Dictionary<string, int> ordinals)
+    {
+        var device = parentDevice ?? CreateDevice(hw, registry, ordinals);
+        var scope = parentDevice is null ? string.Empty : DeviceKeys.Slug(hw.Name) + "/";
+        var binding = new Binding(hw, device, scope);
+        _bindings.Add(binding);
+        BindSensors(binding);
+
+        foreach (var sub in hw.SubHardware)
+        {
+            Bind(sub, device, registry, ordinals);
+        }
+    }
+
+    private void BindSensors(Binding binding)
+    {
+        var hw = binding.Hardware;
+        var device = binding.Device;
+        foreach (var s in hw.Sensors)
+        {
+            if (binding.Known.Contains(s) || !ShouldInclude(s, hw.HardwareType))
+            {
+                continue;
+            }
+
+            binding.Known.Add(s);
+            var sensor = new Sensor(
+                $"{device.Id}/{binding.Scope}{s.SensorType.ToString().ToLowerInvariant()}/{s.Index}",
+                s.Name,
+                MapKind(s.SensorType),
+                device,
+                Name)
+            {
+                CustomUnit = s.SensorType == SensorType.SmallData ? "MB" : null,
+            };
+            Classify(sensor, s, hw.HardwareType);
+            device.Sensors.Add(sensor);
+            binding.Sensors.Add((s, sensor));
+        }
+
+        // 風扇控制通道：每個帶有 IControl 的 Control 感測器
+        foreach (var (src, dutySensor) in binding.Sensors.Where(p => p.Src.SensorType == SensorType.Control && p.Src.Control is not null).ToList())
+        {
+            var id = $"{device.Id}/fan/{binding.Scope}{src.Index}";
+            if (device.Fans.Any(f => f.Id == id))
+            {
+                continue;
+            }
+
+            var rpmSensor = FindPairedFan(binding, src);
+            device.Fans.Add(new LhmFanChannel(id, src.Name, device, src.Control!, rpmSensor, dutySensor));
+        }
+
+        _registry?.MarkChanged();
+    }
+
+    private static Sensor? FindPairedFan(Binding binding, ISensor control)
+    {
+        var fans = binding.Sensors.Where(p => p.Src.SensorType == SensorType.Fan).ToList();
+        var byIndex = fans.FirstOrDefault(p => p.Src.Index == control.Index && string.Equals(p.Src.Name, control.Name, StringComparison.OrdinalIgnoreCase));
+        if (byIndex.Dst is not null)
+        {
+            return byIndex.Dst;
+        }
+
+        var byName = fans.FirstOrDefault(p => string.Equals(p.Src.Name, control.Name, StringComparison.OrdinalIgnoreCase));
+        if (byName.Dst is not null)
+        {
+            return byName.Dst;
+        }
+
+        return fans.FirstOrDefault(p => p.Src.Index == control.Index).Dst;
+    }
+
+    private Device CreateDevice(IHardware hw, HardwareRegistry registry, Dictionary<string, int> ordinals)
+    {
+        var slug = DeviceKeys.Slug(hw.Name);
+        switch (hw.HardwareType)
+        {
+            case HardwareType.Cpu:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "cpu:" + slug);
+                return registry.GetOrAdd(DeviceKeys.Cpu(hw.Name, ordinal), hw.Name, DeviceKind.Cpu);
+            }
+
+            case HardwareType.GpuNvidia:
+            case HardwareType.GpuAmd:
+            case HardwareType.GpuIntel:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "gpu:" + slug);
+                var device = registry.GetOrAdd(DeviceKeys.Gpu(hw.Name, ordinal), hw.Name, DeviceKind.Gpu);
+                device.Detail ??= hw.HardwareType switch
+                {
+                    HardwareType.GpuNvidia => "NVIDIA",
+                    HardwareType.GpuAmd => "AMD",
+                    _ => "Intel",
+                };
+                return device;
+            }
+
+            case HardwareType.Motherboard:
+                return registry.GetOrAdd("mb:" + slug, hw.Name, DeviceKind.Motherboard);
+
+            case HardwareType.Storage:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "storage:" + slug);
+                return registry.GetOrAdd($"storage:{slug}#{ordinal}", hw.Name, DeviceKind.Storage);
+            }
+
+            case HardwareType.Cooler:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "cooler:" + slug);
+                return registry.GetOrAdd($"cooler:{slug}#{ordinal}", hw.Name, DeviceKind.Cooler);
+            }
+
+            case HardwareType.Psu:
+                return registry.GetOrAdd("psu:" + slug, hw.Name, DeviceKind.Psu);
+
+            case HardwareType.Memory:
+                return registry.GetOrAdd("memory:" + slug, hw.Name, DeviceKind.Memory);
+
+            default:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "other:" + slug);
+                return registry.GetOrAdd($"other:{slug}#{ordinal}", hw.Name, DeviceKind.Other);
+            }
+        }
+    }
+
+    private static bool ShouldInclude(ISensor s, HardwareType hwType)
+    {
+        switch (s.SensorType)
+        {
+            case SensorType.Throughput:
+            case SensorType.Factor:
+                return false;
+            case SensorType.Load when s.Name.StartsWith("D3D", StringComparison.OrdinalIgnoreCase):
+                return false;
+            case SensorType.Temperature when s.Name.Contains("Distance to TjMax", StringComparison.OrdinalIgnoreCase):
+                return false;
+            case SensorType.Data or SensorType.SmallData when hwType == HardwareType.Storage:
+                return false;
+        }
+
+        var typeName = s.SensorType.ToString();
+        return typeName is not ("TimeSpan" or "Timing");
+    }
+
+    private static SensorKind MapKind(SensorType type)
+    {
+        switch (type)
+        {
+            case SensorType.Voltage: return SensorKind.Voltage;
+            case SensorType.Current: return SensorKind.Current;
+            case SensorType.Power: return SensorKind.Power;
+            case SensorType.Clock: return SensorKind.Clock;
+            case SensorType.Temperature: return SensorKind.Temperature;
+            case SensorType.Load: return SensorKind.Load;
+            case SensorType.Fan: return SensorKind.Fan;
+            case SensorType.Control: return SensorKind.Control;
+            case SensorType.Level: return SensorKind.Level;
+            case SensorType.Data: return SensorKind.Data;
+            case SensorType.SmallData: return SensorKind.Data;
+            case SensorType.Energy: return SensorKind.Energy;
+        }
+
+        return type.ToString() == "Frequency" ? SensorKind.Clock : SensorKind.Other;
+    }
+
+    /// <summary>依名稱判定感測器的語意角色。</summary>
+    internal static void Classify(Sensor sensor, ISensor s, HardwareType hwType)
+    {
+        var n = s.Name.Trim().ToLowerInvariant();
+        switch (hwType)
+        {
+            case HardwareType.Cpu:
+                if (s.SensorType == SensorType.Temperature)
+                {
+                    if (n == "cpu package" || n.Contains("tctl") || n.Contains("tdie"))
+                    {
+                        Set(SensorRole.CpuTemperature, 1);
+                    }
+                    else if (n == "core max")
+                    {
+                        Set(SensorRole.CpuTemperature, 2);
+                    }
+                    else if (n == "core average")
+                    {
+                        Set(SensorRole.CpuTemperature, 4);
+                    }
+                    else if (n.StartsWith("cpu core", StringComparison.Ordinal))
+                    {
+                        Set(SensorRole.CpuTemperature, 5);
+                    }
+                }
+                else if (s.SensorType == SensorType.Power && n == "cpu package")
+                {
+                    Set(SensorRole.CpuPower, 2);
+                }
+                else if (s.SensorType == SensorType.Load && n == "cpu total")
+                {
+                    Set(SensorRole.CpuLoad, 1);
+                }
+
+                break;
+
+            case HardwareType.GpuNvidia:
+            case HardwareType.GpuAmd:
+            case HardwareType.GpuIntel:
+                if (s.SensorType == SensorType.Temperature)
+                {
+                    if (n.Contains("hot spot") || n.Contains("hotspot"))
+                    {
+                        Set(SensorRole.GpuHotSpotTemperature, 1);
+                    }
+                    else if (n.Contains("memory"))
+                    {
+                        Set(SensorRole.GpuMemoryTemperature, n.Contains("junction") ? 1 : 2);
+                    }
+                    else if (n is "gpu core" or "gpu temperature" or "gpu")
+                    {
+                        Set(SensorRole.GpuCoreTemperature, 1);
+                    }
+                }
+                else if (s.SensorType == SensorType.Power)
+                {
+                    if (n is "gpu package" or "gpu power" or "gpu board power" or "gpu total" or "gpu core")
+                    {
+                        Set(SensorRole.GpuPower, n == "gpu package" ? 2 : 3);
+                    }
+                }
+                else if (s.SensorType == SensorType.Load)
+                {
+                    if (n == "gpu core")
+                    {
+                        Set(SensorRole.GpuLoad, 1);
+                    }
+                    else if (n == "gpu memory controller")
+                    {
+                        Set(SensorRole.GpuMemoryControllerLoad, 1);
+                    }
+                }
+
+                break;
+
+            case HardwareType.Storage:
+                if (s.SensorType == SensorType.Temperature && (n.Contains("composite") || n == "temperature"))
+                {
+                    Set(SensorRole.StorageTemperature, 1);
+                }
+
+                break;
+
+            case HardwareType.Motherboard:
+            case HardwareType.SuperIO:
+            case HardwareType.EmbeddedController:
+                if (s.SensorType == SensorType.Temperature && (n.Contains("system") || n.Contains("motherboard") || n.Contains("ambient")))
+                {
+                    Set(SensorRole.SystemTemperature, 1);
+                }
+
+                break;
+        }
+
+        void Set(SensorRole role, int priority)
+        {
+            sensor.Role = role;
+            sensor.RolePriority = priority;
+        }
+    }
+
+    private static double? Sanitize(ISensor src, Sensor dst)
+    {
+        if (src.Value is not float f)
+        {
+            return null;
+        }
+
+        double v = f;
+        switch (dst.Kind)
+        {
+            case SensorKind.Temperature when v <= 0 || v >= 150:
+                return null;
+            case SensorKind.Power when dst.Role == SensorRole.CpuPower && v <= 0.01:
+                // 沒有 Ring0 驅動（PawnIO）時 LHM 會回報 0 W
+                return null;
+            case SensorKind.Power when v < 0 || v > 3000:
+                return null;
+            case SensorKind.Fan when v < 0 || v > 30000:
+                return null;
+        }
+
+        return v;
+    }
+
+    /// <summary>
+    /// 單次讀取平均超過此值、且本身沒有可控風扇的元件，降低輪詢頻率（每 2–3 個週期一次）。
+    /// 筆電獨顯經由 NVAPI 讀取常要 0.5 秒以上，每週期都讀會讓整個控制週期被拖慢，
+    /// 也會一直喚醒獨顯；延後一兩秒更新仍在控溫的新鮮期限（至少 5 秒）內。
+    /// 有可控風扇的元件一律每週期讀取，所有讀寫都留在控制執行緒（NVAPI 不保證可多執行緒並行）。
+    /// </summary>
+    private const double SlowBindingMilliseconds = 200;
+
+    private const int MaxPollDivisor = 3;
+
+    /// <summary>
+    /// 螢幕關閉時，沒有可控風扇、也沒被控制使用的元件（例如內顯）多久讀一次。
+    /// 螢幕關閉後內顯會進入深度省電，每次讀取都要先喚醒它（實測一次約 0.3 秒、偶爾卡住數秒）。
+    /// </summary>
+    internal static readonly TimeSpan DisplayOffInterval = TimeSpan.FromSeconds(10);
+
+    /// <summary>單次讀取超過此值就記錄是哪個元件，方便日後排查卡頓。</summary>
+    private const double SlowReadMilliseconds = 1000;
+
+    private static readonly TimeSpan SlowReadReportInterval = TimeSpan.FromMinutes(10);
+
+    private long _updateCount;
+
+    /// <summary>
+    /// 這個週期是否讀取某個元件。控溫需要的元件（有可控風扇或被控制使用）螢幕關閉時也照常讀取；
+    /// 慢速元件依 <paramref name="divisor"/> 每幾個週期讀一次，<paramref name="phase"/> 讓多個慢速元件錯開。
+    /// </summary>
+    internal static bool IsDue(bool displayOff, bool essential, int divisor, long phase, DateTime lastPolled, DateTime now) =>
+        displayOff && !essential
+            ? now - lastPolled >= DisplayOffInterval
+            : divisor <= 1 || phase % divisor == 0;
+
+    public void Update(DateTime nowUtc)
+    {
+        if (_computer is null)
+        {
+            return;
+        }
+
+        TrackDisplay();
+        var pollAll = _pollAllNext;
+        _pollAllNext = false;
+        _updateCount++;
+        for (var i = 0; i < _bindings.Count; i++)
+        {
+            var binding = _bindings[i];
+            if (!binding.Device.PollingEnabled || binding.Device.PollPaused)
+            {
+                continue;
+            }
+
+            var essential = binding.HasControls || binding.UsedByControl;
+            if (!pollAll && !IsDue(_displayOff, essential, binding.PollDivisor, _updateCount + i, binding.LastPolled, nowUtc))
+            {
+                continue;
+            }
+
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            binding.Hardware.Update();
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            binding.LastPolled = nowUtc;
+            binding.Record(elapsed);
+            ReportSlowRead(binding, elapsed, nowUtc);
+            AdjustPollRate(binding);
+            if (binding.Hardware.Sensors.Length != binding.LastSensorCount)
+            {
+                // LHM 會在執行期間動態啟用感測器
+                binding.LastSensorCount = binding.Hardware.Sensors.Length;
+                BindSensors(binding);
+            }
+
+            foreach (var (src, dst) in binding.Sensors)
+            {
+                dst.SetValue(Sanitize(src, dst), nowUtc);
+            }
+        }
+    }
+
+    private void TrackDisplay()
+    {
+        var off = _display?.IsOff == true;
+        if (off == _displayOff)
+        {
+            return;
+        }
+
+        _displayOff = off;
+        if (off)
+        {
+            _log.Info($"[{Name}] 螢幕已關閉：只供顯示的元件改為每 {DisplayOffInterval.TotalSeconds:0} 秒讀取一次（控溫用到的元件照常每週期讀取）");
+        }
+        else
+        {
+            _pollAllNext = true; // 螢幕一亮就補讀所有元件，畫面不會停在舊數值
+            _log.Info($"[{Name}] 螢幕已開啟：恢復正常讀取");
+        }
+    }
+
+    private void ReportSlowRead(Binding binding, double elapsed, DateTime nowUtc)
+    {
+        if (elapsed < SlowReadMilliseconds)
+        {
+            return;
+        }
+
+        binding.SlowReads++;
+        if (nowUtc - binding.LastSlowReport < SlowReadReportInterval)
+        {
+            return;
+        }
+
+        var display = _display?.State switch
+        {
+            DisplayPowerState.Off => "螢幕關閉",
+            DisplayPowerState.Dimmed => "螢幕變暗",
+            DisplayPowerState.On => "螢幕開啟",
+            _ => "螢幕狀態未知",
+        };
+        var count = binding.SlowReads > 1 ? $"，過去 {SlowReadReportInterval.TotalMinutes:0} 分鐘內共 {binding.SlowReads} 次超過 {SlowReadMilliseconds / 1000:0} 秒" : string.Empty;
+        _log.Warn($"[{Name}] {binding.Device.Name}（{binding.Hardware.HardwareType}）單次讀取 {elapsed:0} ms（{display}{count}）");
+        binding.LastSlowReport = nowUtc;
+        binding.SlowReads = 0;
+    }
+
+    private void AdjustPollRate(Binding binding)
+    {
+        // 只有帶可控風扇的元件強制每週期讀取；被控溫引用但很慢的元件（例如筆電獨顯）延後一兩秒仍在新鮮期限內
+        var divisor = binding.HasControls || binding.Samples < 3
+            ? 1
+            : Math.Clamp((int)Math.Ceiling(binding.AverageMs / SlowBindingMilliseconds), 1, MaxPollDivisor);
+        if (divisor == binding.PollDivisor)
+        {
+            return;
+        }
+
+        binding.PollDivisor = divisor;
+        if (divisor > 1 && !binding.SlowLogged)
+        {
+            binding.SlowLogged = true;
+            _log.Info($"[{Name}] {binding.Device.Name} 每次讀取約 {binding.AverageMs:0} ms，改為每 {divisor} 個週期更新一次（此元件沒有可控風扇；資料仍在控溫的新鮮期限內）");
+        }
+    }
+
+    public void Dispose()
+    {
+        _display?.Dispose();
+        _display = null;
+        try
+        {
+            _computer?.Close();
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("關閉 LibreHardwareMonitor 時發生錯誤", ex);
+        }
+
+        _computer = null;
+    }
+
+    private sealed class Binding
+    {
+        public Binding(IHardware hardware, Device device, string scope)
+        {
+            Hardware = hardware;
+            Device = device;
+            Scope = scope;
+            LastSensorCount = hardware.Sensors.Length;
+        }
+
+        public IHardware Hardware { get; }
+
+        public Device Device { get; }
+
+        public string Scope { get; }
+
+        public int LastSensorCount { get; set; }
+
+        public HashSet<ISensor> Known { get; } = new();
+
+        public List<(ISensor Src, Sensor Dst)> Sensors { get; } = new();
+
+        /// <summary>元件本身帶有可控風扇（IControl）：一律每週期讀取。</summary>
+        public bool HasControls => Sensors.Any(p => p.Src.SensorType == SensorType.Control && p.Src.Control is not null);
+
+        /// <summary>
+        /// 這個元件讀到的感測器有被控制使用。只看自己的感測器：例如 CPU 風扇用 EC 溫度與 RAPL 功耗控制時，
+        /// LHM 的 CPU 元件（有 PawnIO 時每次讀取約 0.3 秒）螢幕關閉後仍可降低頻率。
+        /// </summary>
+        public bool UsedByControl => Sensors.Any(p => p.Dst.UsedByControl);
+
+        public DateTime LastPolled { get; set; } = DateTime.MinValue;
+
+        public int SlowReads { get; set; }
+
+        public DateTime LastSlowReport { get; set; } = DateTime.MinValue;
+
+        public int Samples { get; private set; }
+
+        /// <summary>每幾個週期讀取一次（1＝每週期）。</summary>
+        public int PollDivisor { get; set; } = 1;
+
+        public bool SlowLogged { get; set; }
+
+        public double AverageMs { get; private set; }
+
+        public double MaxMs { get; private set; }
+
+        public void Record(double ms)
+        {
+            Samples++;
+            AverageMs = Samples == 1 ? ms : (AverageMs * 0.9) + (ms * 0.1);
+            MaxMs = Math.Max(MaxMs, ms);
+        }
+    }
+
+    public IReadOnlyList<(string Name, double AverageMilliseconds, double MaxMilliseconds)> Breakdown =>
+        _bindings.Where(b => b.Samples > 0)
+            .Select(b => ($"{b.Device.Name}（{b.Hardware.HardwareType}{(b.PollDivisor > 1 ? $"，每 {b.PollDivisor} 週期" : string.Empty)}）", b.AverageMs, b.MaxMs))
+            .ToList();
+}
+
+internal sealed class LhmFanChannel : IFanChannel
+{
+    private readonly IControl _control;
+
+    public LhmFanChannel(string id, string name, Device device, IControl control, Sensor? rpmSensor, Sensor? dutySensor)
+    {
+        Id = id;
+        Name = name;
+        Device = device;
+        _control = control;
+        RpmSensor = rpmSensor;
+        DutySensor = dutySensor;
+    }
+
+    public string Id { get; }
+
+    public string Name { get; }
+
+    public Device Device { get; }
+
+    public bool CanControl => true;
+
+    public double MinPercent => Math.Clamp(_control.MinSoftwareValue, 0, 100);
+
+    public double MaxPercent => _control.MaxSoftwareValue > 0 ? Math.Clamp(_control.MaxSoftwareValue, MinPercent, 100) : 100;
+
+    public bool AllowsZero => MinPercent <= 0.01;
+
+    public Sensor? RpmSensor { get; }
+
+    public Sensor? DutySensor { get; }
+
+    public bool IsSoftwareControlled => _control.ControlMode == ControlMode.Software;
+
+    public double? LastCommandedPercent { get; private set; }
+
+    public void SetPercent(double percent)
+    {
+        var value = percent <= 0 && AllowsZero ? 0 : Math.Clamp(percent, MinPercent, MaxPercent);
+        _control.SetSoftware((float)value);
+        LastCommandedPercent = value;
+    }
+
+    public void Release()
+    {
+        _control.SetDefault();
+        LastCommandedPercent = null;
+    }
+}

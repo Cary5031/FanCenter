@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>FanCenter.App</RootNamespace>
+    <AssemblyName>FanCenter</AssemblyName>
+    <UseWPF>true</UseWPF>
+    <!-- 只為了系統匣圖示（NotifyIcon）；移除全域 using 以免與 WPF 型別衝突 -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\fancenter.ico</ApplicationIcon>
+    <!-- WFO0003 是 WinForms 的 DPI 建議；本程式是 WPF，DPI 感知由 manifest 設定 -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\FanCenter.Core\FanCenter.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\fancenter.ico" />
+  </ItemGroup>
+
+</Project>

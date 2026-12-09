@@ -1,0 +1,129 @@
+<UserControl x:Class="FanCenter.App.Views.SensorsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="clr-namespace:FanCenter.App.Controls">
+
+    <UserControl.Resources>
+        <!-- 表頭為中文，用 UI 字型與較亮的色階，避免小字在深底上糊掉 -->
+        <Style x:Key="Head" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="{StaticResource TextDimBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Resources>
+
+    <DockPanel>
+        <!-- 篩選列 -->
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="360" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid>
+                <TextBox Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" Padding="30,6,8,6" FontFamily="{StaticResource UiFont}" />
+                <Path Data="M10.5,4 A6.5,6.5 0 1 1 10.49,4 M15.3,15.3 L20,20" Stroke="{StaticResource TextMuteBrush}" StrokeThickness="1.6" Width="24" Height="24"
+                      HorizontalAlignment="Left" Margin="6,0,0,0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+                    <Path.RenderTransform>
+                        <ScaleTransform ScaleX="0.75" ScaleY="0.75" />
+                    </Path.RenderTransform>
+                </Path>
+                <TextBlock Text="搜尋感測器、角色或裝置…" Style="{StaticResource Text.Caption}" FontSize="12.5" Margin="32,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                           Visibility="{Binding Filter, Converter={StaticResource Visible}, ConverterParameter=invert}" />
+            </Grid>
+            <TextBlock Grid.Column="1" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="16,0,0,0" FontSize="12">
+                <Run Text="顯示" />
+                <Run Text="{Binding VisibleCount, Mode=OneWay}" Foreground="{StaticResource CyanBrush}" FontFamily="{StaticResource HudFont}" />
+                <Run Text="/" />
+                <Run Text="{Binding SensorCount, Mode=OneWay}" FontFamily="{StaticResource HudFont}" />
+                <Run Text="個感測器" />
+                <Run Text="{Binding HiddenText, Mode=OneWay}" Foreground="{StaticResource TextMuteBrush}" />
+            </TextBlock>
+            <CheckBox Grid.Column="2" Content="隱藏無資料" IsChecked="{Binding HideEmpty}" FontSize="12" VerticalAlignment="Center" Margin="0,0,18,0"
+                      ToolTip="隱藏從啟動到現在都沒有回報過數值的感測器（例如缺少驅動而讀不到的 CPU 核心溫度）" />
+            <Button Grid.Column="3" Content="重設最小／最大值" Command="{Binding ResetMinMaxCommand}" />
+        </Grid>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <ItemsControl ItemsSource="{Binding Groups}" Focusable="False" Margin="0,0,4,0">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <c:HudPanel Header="{Binding Name}" Code="{Binding Code}" Margin="0,0,0,14"
+                                    Visibility="{Binding IsVisible, Converter={StaticResource Visible}}">
+                            <c:HudPanel.HeaderRight>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,12,0" MaxWidth="320" />
+                                    <c:Chip Content="{Binding KindText}" Tone="Mute" Margin="0,0,14,0" />
+                                    <CheckBox Content="監控" IsChecked="{Binding PollingEnabled}" FontSize="12"
+                                              ToolTip="停用後不再讀取此裝置（例如讓筆電獨顯維持休眠）；其風扇交還硬體自動控制。" />
+                                </StackPanel>
+                            </c:HudPanel.HeaderRight>
+                            <StackPanel>
+                                <Grid Margin="8,0,8,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="64" />
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="150" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="名稱" Style="{StaticResource Head}" />
+                                    <TextBlock Grid.Column="1" Text="類型" Style="{StaticResource Head}" />
+                                    <TextBlock Grid.Column="2" Text="角色" Style="{StaticResource Head}" />
+                                    <TextBlock Grid.Column="3" Text="數值" Style="{StaticResource Head}" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="4" Text="最小" Style="{StaticResource Head}" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="5" Text="最大" Style="{StaticResource Head}" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="6" Text="來源" Style="{StaticResource Head}" Margin="18,0,0,0" />
+                                </Grid>
+                                <Rectangle Height="1" Fill="{StaticResource LineBrush}" />
+                                <ItemsControl ItemsSource="{Binding Rows}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid x:Name="Row" Background="Transparent" Visibility="{Binding IsVisible, Converter={StaticResource Visible}}">
+                                                <Grid Margin="8,5,8,5">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="64" />
+                                                        <ColumnDefinition Width="120" />
+                                                        <ColumnDefinition Width="140" />
+                                                        <ColumnDefinition Width="90" />
+                                                        <ColumnDefinition Width="90" />
+                                                        <ColumnDefinition Width="150" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{Binding Name}" FontSize="12.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding KindText}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" />
+                                                    <c:Chip Grid.Column="2" Content="{Binding RoleText}" Tone="Cyan" Padding="6,0,6,1" FontSize="11" HorizontalAlignment="Left"
+                                                            Visibility="{Binding HasRole, Converter={StaticResource Visible}}" />
+                                                    <TextBlock x:Name="Value" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="{StaticResource HudFont}">
+                                                        <Run Text="{Binding ValueText, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" />
+                                                        <Run Text="{Binding Unit, Mode=OneWay}" FontSize="10.5" Foreground="{StaticResource TextMuteBrush}" />
+                                                    </TextBlock>
+                                                    <TextBlock Grid.Column="4" Text="{Binding MinText}" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="{StaticResource HudFont}" Foreground="{StaticResource TextDimBrush}" />
+                                                    <TextBlock Grid.Column="5" Text="{Binding MaxText}" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="{StaticResource HudFont}" Foreground="{StaticResource TextDimBrush}" />
+                                                    <TextBlock Grid.Column="6" Text="{Binding Source}" Style="{StaticResource Text.Caption}" Margin="18,0,0,0" VerticalAlignment="Center" />
+                                                </Grid>
+                                                <Rectangle Height="1" Fill="#0F2236" VerticalAlignment="Bottom" />
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Row" Property="Background" Value="#0D1B2E" />
+                                                </Trigger>
+                                                <DataTrigger Binding="{Binding HasValue}" Value="False">
+                                                    <Setter TargetName="Value" Property="Foreground" Value="{StaticResource TextMuteBrush}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </c:HudPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>
