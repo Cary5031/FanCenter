@@ -348,3 +348,22 @@ tools/make-icon.ps1        產生程式圖示
 - msi-wmi-platform 風扇曲線與效能模式修補討論：<https://lkml.indiana.edu/hypermail/linux/kernel/2505.2/02237.html>、<https://patchew.org/linux/20250511204427.327558-5-lkml@antheas.dev/mbox>
 - msi-ec（MSI 筆電 EC 位址配置）：<https://github.com/BeardOverflow/msi-ec>
 - PawnIO 與 LibreHardwareMonitor 的低階存取討論：<https://github.com/irusanov/ZenTimings/discussions/90>
+
+---
+
+## 授權
+
+FanCenter 以 [MIT 授權](LICENSE) 釋出。
+
+單一執行檔（以及〈下載〉的 Release）內含下列未經修改的第三方元件，各自依其授權散布：
+
+| 元件 | 授權 | 原始碼 |
+|---|---|---|
+| .NET 執行環境與 WPF、System.* 套件（System.Management 等） | MIT | <https://github.com/dotnet/runtime>、<https://github.com/dotnet/wpf> |
+| CommunityToolkit.Mvvm | MIT | <https://github.com/CommunityToolkit/dotnet> |
+| LibreHardwareMonitorLib | MPL-2.0 | <https://github.com/LibreHardwareMonitor/LibreHardwareMonitor> |
+| DiskInfoToolkit、RAMSPDToolkit-NDD、BlackSharp.Core（LibreHardwareMonitorLib 的相依元件） | MPL-2.0 | <https://github.com/Blacktempel/DiskInfoToolkit>、<https://github.com/Blacktempel/RAMSPDToolkit>、<https://github.com/Blacktempel/BlackSharp> |
+| HidSharp（LibreHardwareMonitorLib 的相依元件） | Apache-2.0 | <https://software.seekye.com/hidsharp> |
+| Mono.Posix.NETStandard（LibreHardwareMonitorLib 的相依元件） | MIT | <https://github.com/mono/mono> |
+| PawnIO 模組（LpcACPIEC、RyzenSMU 等，內嵌於 LibreHardwareMonitorLib） | LGPL-2.1 | <https://github.com/namazso/PawnIO.Modules> |
+| PawnIO 驅動安裝程式 `PawnIO_setup.exe` | 驅動為 GPL-2.0 或更新版本；安裝程式的儲存庫未標示授權，詳見 `src\FanCenter.App\ThirdParty\PawnIO\README.md` | <https://github.com/namazso/PawnIO> |
