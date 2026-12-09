@@ -36,19 +36,22 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 
 | 來源 | 讀取 | 控制 |
 |---|---|---|
-| LibreHardwareMonitor（NuGet `LibreHardwareMonitorLib` 0.9.6） | CPU、GPU、主機板 Super I/O、記憶體模組（DDR5 SPD 溫度） | GPU 風扇（NVIDIA NVAPI 等）、主機板風扇 |
-| NVIDIA NVML（驅動內建 `nvml.dll`） | 板卡功耗、功耗上限、降頻原因、使用率 | 功耗上限 |
+| LibreHardwareMonitor（NuGet `LibreHardwareMonitorLib` 0.9.6） | CPU、GPU、主機板 Super I/O、記憶體模組（DDR5 SPD 溫度）、系統記憶體用量、電池、實體網路卡 | GPU 風扇（NVIDIA NVAPI 等）、主機板風扇 |
+| NVIDIA NVML（驅動內建 `nvml.dll`） | 板卡功耗、功耗上限、降頻原因、顯示記憶體用量、使用率 | 功耗上限 |
 | MSI 筆電 EC（BIOS ACPI-WMI，不需安裝驅動） | CPU／GPU 風扇轉速、EC 溫度、Shift 模式 | 風扇曲線與 Shift 模式（**實驗性**，需在設定開啟並重新啟動；僅限已驗證韌體 `15A1EMS1`、`15A2EMS1`、`15A3EMS1`） |
 | Minisforum EC（AI X1 Pro，經 PawnIO） | CPU 與主機板溫度、主風扇／副風扇轉速表（%） | 主風扇（只能調高）、副風扇（記憶體／SSD）；僅限主機板 F8BAC、BIOS 1.08 的已知配置 |
 | Ryzen SMU（Ryzen AI 300 Strix Point，經 PawnIO） | STAPM／PPT Fast／PPT Slow 功耗上限 | CPU 功耗上限 15–75 W |
 | AMD 顯示驅動（ADL PMLog） | 內顯 GFX 溫度、ASIC 功耗、NPU 使用率與時脈、VCN 時脈 | — |
 | Windows 儲存裝置（唯讀 IOCTL） | SSD 溫度（NVMe 複合溫度、各感測器、警告／臨界門檻）、健康（剩餘壽命、備用空間、嚴重警告）、讀寫速度、使用率 | — |
 | Windows Energy Meter（RAPL） | CPU 封裝等功耗 | — |
+| ACPI 熱區（Windows「Thermal Zone Information」計數器） | 主機板韌體回報的熱區溫度 | — |
 | Windows 電源計畫 | 處理器效能提升模式 | CPU 加速策略（停用／高效率／標準／積極加速） |
 
 > LibreHardwareMonitor 0.9.x 需要 PawnIO 驅動才能讀取 CPU 核心溫度等低階資料，Minisforum EC 與 Ryzen SMU 也經 PawnIO 存取。FanCenter 內附 PawnIO 安裝程式（見「單一執行檔」）。沒有 PawnIO 時，CPU 溫度改用其他來源（例如 MSI EC），CPU 功耗改由 RAPL 提供。
 >
 > 儲存裝置不經 LibreHardwareMonitor：它的 DiskInfoToolkit 列舉磁碟時偶爾會讓整個行程當掉（`AccessViolationException`，無法攔截），對常駐的風扇控制程式風險太大，所以改用 Windows 的唯讀查詢。
+>
+> 系統記憶體用量、電池、網路與 ACPI 熱區只供顯示，不設定控溫角色。網路只列實體網路卡（排除藍牙與 QoS／WFP 篩選器、Wi-Fi Direct 等虛擬介面），不列虛擬記憶體。NVIDIA 顯示卡的顯示記憶體總量／已用／可用改由 NVML 依 PCI 位址逐卡讀取：LibreHardwareMonitor 在多張 NVIDIA 卡時會把第一張卡的數值套到每一張。
 
 ---
 
@@ -316,7 +319,7 @@ FanCenter.exe --simulate --timescale 20 --sim-offset 300 --screenshot D:\shots -
 src/
   FanCenter.Core/          核心程式庫
     Hardware/              硬體來源：Lhm、Nvidia（NVML）、Msi（EC／WMI）、Minisforum（AI X1 Pro EC）、Amd（Ryzen SMU、ADL）、
-                           PawnIO（EC／SMU 低階存取）、Windows（RAPL、電源計畫、PnP 電源狀態、NVMe）、Simulation
+                           PawnIO（EC／SMU 低階存取）、Windows（RAPL、電源計畫、PnP 電源狀態、NVMe、ACPI 熱區、實體網路卡）、Simulation
     Control/               訊號調理、智慧控制器、熱模型、各溫度角色的調校參數
     Engine/                控制引擎（單一控制執行緒）、快照、還原記錄、控制者鎖
     Config/ Model/ Diagnostics/

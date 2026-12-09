@@ -637,6 +637,7 @@ internal static class Commands
         SensorKind.Energy => "能量",
         SensorKind.Data => "資料",
         SensorKind.Level => "等級",
+        SensorKind.Throughput => "傳輸速率",
         _ => "其他",
     };
 

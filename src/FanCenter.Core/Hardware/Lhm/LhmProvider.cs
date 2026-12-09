@@ -25,6 +25,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
     private Computer? _computer;
     private HardwareRegistry? _registry;
     private DisplayStateMonitor? _display;
+    private IReadOnlyDictionary<Guid, string>? _physicalNics;
     private bool _displayOff;
     private bool _pollAllNext;
     private string _status = "尚未啟動";
@@ -54,8 +55,8 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             IsStorageEnabled = false,
             IsPsuEnabled = true,
             IsMemoryEnabled = true,
-            IsNetworkEnabled = false,
-            IsBatteryEnabled = false,
+            IsNetworkEnabled = true,
+            IsBatteryEnabled = true,
         };
 
         // 記憶體模組可能由 LHM 的背景工作在幾秒後才加入：事件在別的執行緒觸發，只排入佇列，由 Update 在控制執行緒處理
@@ -72,6 +73,8 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             }
         }
 
+        // LHM 會列出所有網路介面（含 QoS／WFP 篩選器、Wi-Fi Direct 等虛擬介面），只顯示實體網路卡
+        _physicalNics = PhysicalNetworkAdapters.Query(_log);
         foreach (var hw in computer.Hardware)
         {
             BindTop(hw, registry);
@@ -111,12 +114,15 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         }
     }
 
-    private void BindTop(IHardware hw, HardwareRegistry registry)
+    private bool BindTop(IHardware hw, HardwareRegistry registry)
     {
-        if (_bound.Add(hw))
+        if (!ShouldBind(hw) || !_bound.Add(hw))
         {
-            Bind(hw, null, registry);
+            return false;
         }
+
+        Bind(hw, null, registry);
+        return true;
     }
 
     /// <summary>處理 LHM 在背景加入的硬體（例如稍後才偵測到的記憶體模組）。</summary>
@@ -128,9 +134,23 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         }
 
         var any = false;
+        var nicsRefreshed = false;
         while (_added.TryDequeue(out var hw))
         {
             if (_bound.Contains(hw))
+            {
+                continue;
+            }
+
+            // 執行中才出現的網路介面（例如插上 USB 網卡）不在啟動時的實體網卡清單裡：每批最多重新查詢一次
+            if (hw.HardwareType == HardwareType.Network && !nicsRefreshed
+                && NicGuid(hw.Identifier.ToString()) is Guid guid && _physicalNics?.ContainsKey(guid) != true)
+            {
+                nicsRefreshed = true;
+                _physicalNics = PhysicalNetworkAdapters.Query(_log) ?? _physicalNics;
+            }
+
+            if (!ShouldBind(hw))
             {
                 continue;
             }
@@ -139,9 +159,11 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             {
                 UpdateTree(hw);
                 UpdateTree(hw);
-                BindTop(hw, _registry);
-                any = true;
-                _log.Info($"[{Name}] 偵測到新的硬體：{hw.Name}（{hw.HardwareType}）");
+                if (BindTop(hw, _registry))
+                {
+                    any = true;
+                    _log.Info($"[{Name}] 偵測到新的硬體：{hw.Name}（{hw.HardwareType}）");
+                }
             }
             catch (Exception ex)
             {
@@ -183,12 +205,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             binding.Known.Add(s);
 
             // LHM 偶爾讓同類型的兩個感測器共用索引（例如 NVIDIA 的「GPU Bus」與「GPU Memory」負載）：後者加上名稱區分
-            var id = $"{device.Id}/{binding.Scope}{s.SensorType.ToString().ToLowerInvariant()}/{s.Index}";
-            if (device.Sensors.Any(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase)))
-            {
-                id = $"{id}-{DeviceKeys.Slug(s.Name)}";
-            }
-
+            var id = UniqueSensorId(device, $"{device.Id}/{binding.Scope}{s.SensorType.ToString().ToLowerInvariant()}/{s.Index}", s.Name);
             var sensor = new Sensor(id, s.Name, MapKind(s.SensorType), device, Name)
             {
                 CustomUnit = s.SensorType == SensorType.SmallData ? "MB" : null,
@@ -212,6 +229,46 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         }
 
         _registry?.MarkChanged();
+    }
+
+    /// <summary>
+    /// LHM 的索引只在同一種類、同一元件內大致唯一，偶爾會重複（例如 NVIDIA 的「GPU Bus」與「GPU Memory」負載都是 #3）。
+    /// 先綁定的沿用原本的識別碼（設定檔已參照的不變），後來重複的加上名稱區分，連名稱都相同時再加序號。
+    /// </summary>
+    internal static string UniqueSensorId(Device device, string id, string name)
+    {
+        if (!device.Sensors.Any(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase)))
+        {
+            return id;
+        }
+
+        var baseId = $"{id}-{DeviceKeys.Slug(name)}";
+        var candidate = baseId;
+        for (var n = 2; device.Sensors.Any(x => string.Equals(x.Id, candidate, StringComparison.OrdinalIgnoreCase)); n++)
+        {
+            candidate = $"{baseId}-{n}";
+        }
+
+        return candidate;
+    }
+
+    /// <summary>
+    /// 只綁定有意義的元件：虛擬記憶體（分頁檔）不列；網路只列實體網路卡（查不到清單時整類不列，避免出現數十個虛擬介面）。
+    /// </summary>
+    private bool ShouldBind(IHardware hw) => hw.HardwareType switch
+    {
+        HardwareType.Memory => !string.Equals(hw.Identifier.ToString(), "/vram", StringComparison.OrdinalIgnoreCase),
+        HardwareType.Network => NicGuid(hw.Identifier.ToString()) is Guid guid && _physicalNics?.ContainsKey(guid) == true,
+        _ => true,
+    };
+
+    /// <summary>LHM 網路元件識別碼（例如 <c>/nic/%7BF7C46F12-…%7D</c>）裡的介面 GUID。</summary>
+    internal static Guid? NicGuid(string identifier)
+    {
+        var text = Uri.UnescapeDataString(identifier);
+        var open = text.IndexOf('{');
+        var close = open < 0 ? -1 : text.IndexOf('}', open);
+        return close > open && Guid.TryParse(text.AsSpan(open, close - open + 1), out var guid) ? guid : null;
     }
 
     private static Sensor? FindPairedFan(Binding binding, ISensor control)
@@ -277,7 +334,23 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
                 return registry.GetOrAdd("psu:" + slug, hw.Name, DeviceKind.Psu);
 
             case HardwareType.Memory:
-                return registry.GetOrAdd("memory:" + slug, hw.Name, DeviceKind.Memory);
+                return registry.GetOrAdd("memory:" + slug, hw.Name == "Total Memory" ? "系統記憶體" : hw.Name, DeviceKind.Memory);
+
+            case HardwareType.Battery:
+            {
+                var ordinal = DeviceKeys.NextOrdinal(ordinals, "battery");
+                var device = registry.GetOrAdd($"battery:{ordinal}", ordinal == 0 ? "電池" : $"電池 {ordinal + 1}", DeviceKind.Battery);
+                device.Detail ??= hw.Name;
+                return device;
+            }
+
+            case HardwareType.Network when NicGuid(hw.Identifier.ToString()) is Guid guid:
+            {
+                // 以介面 GUID 當識別碼：連線名稱（「乙太網路」「Wi-Fi」）是在地化、可改名的
+                var device = registry.GetOrAdd($"network:{guid:D}", hw.Name, DeviceKind.Network);
+                device.Detail ??= _physicalNics?.GetValueOrDefault(guid);
+                return device;
+            }
 
             default:
             {
@@ -291,8 +364,11 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
     {
         switch (s.SensorType)
         {
-            case SensorType.Throughput:
+            case SensorType.Throughput when hwType != HardwareType.Network:
             case SensorType.Factor:
+                return false;
+            case SensorType.SmallData or SensorType.Load when hwType == HardwareType.GpuNvidia && IsNvidiaMemoryTotal(s.Name):
+                // 多張 NVIDIA 卡時 LHM 給的顯示記憶體總量／已用／可用全部是第一張卡的數值，改由 NVML 依 PCI 位址讀取
                 return false;
             case SensorType.Load when s.Name.StartsWith("D3D", StringComparison.OrdinalIgnoreCase):
                 return false;
@@ -312,6 +388,10 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         return typeName is not ("TimeSpan" or "Timing");
     }
 
+    /// <summary>LHM 的 NVIDIA 顯示記憶體容量感測器（「GPU Memory Free／Used／Total」與「GPU Memory」使用率）。</summary>
+    internal static bool IsNvidiaMemoryTotal(string name) =>
+        name.Trim().ToLowerInvariant() is "gpu memory" or "gpu memory free" or "gpu memory used" or "gpu memory total";
+
     private static SensorKind MapKind(SensorType type)
     {
         switch (type)
@@ -328,6 +408,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             case SensorType.Data: return SensorKind.Data;
             case SensorType.SmallData: return SensorKind.Data;
             case SensorType.Energy: return SensorKind.Energy;
+            case SensorType.Throughput: return SensorKind.Throughput;
         }
 
         return type.ToString() == "Frequency" ? SensorKind.Clock : SensorKind.Other;
@@ -459,10 +540,16 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             case SensorKind.Power when dst.Role == SensorRole.CpuPower && v <= 0.01:
                 // 沒有 Ring0 驅動（PawnIO）時 LHM 會回報 0 W
                 return null;
+            case SensorKind.Power when dst.Device.Kind == DeviceKind.Battery:
+                // 電池充放電功率可能以負值表示放電
+                return Math.Abs(v) > 3000 ? null : v;
             case SensorKind.Power when v < 0 || v > 3000:
                 return null;
             case SensorKind.Fan when v < 0 || v > 30000:
                 return null;
+            case SensorKind.Throughput:
+                // LHM 以 bytes/s 回報
+                return v < 0 ? null : v / 1024;
         }
 
         return v;
@@ -527,7 +614,11 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             }
 
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            binding.Hardware.Update();
+            if (!TryUpdate(binding, nowUtc))
+            {
+                continue;
+            }
+
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             binding.LastPolled = nowUtc;
             binding.Record(elapsed);
@@ -544,6 +635,35 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
             {
                 dst.SetValue(Sanitize(src, dst), nowUtc);
             }
+        }
+    }
+
+    /// <summary>
+    /// 讀取一個元件。只供顯示的元件（網路、電池）讀取失敗時只略過它，不中斷這個週期其他元件的更新
+    /// （例如網路卡被移除或停用時），數值隨後自然過期；其他元件的錯誤照常往上回報。
+    /// </summary>
+    private bool TryUpdate(Binding binding, DateTime nowUtc)
+    {
+        if (!binding.DisplayOnly)
+        {
+            binding.Hardware.Update();
+            return true;
+        }
+
+        try
+        {
+            binding.Hardware.Update();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (nowUtc - binding.LastSlowReport >= SlowReadReportInterval)
+            {
+                binding.LastSlowReport = nowUtc;
+                _log.Warn($"[{Name}] 讀取 {binding.Device.Name}（{binding.Hardware.HardwareType}）失敗：{ex.Message}");
+            }
+
+            return false;
         }
     }
 
@@ -643,6 +763,9 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
         public Device Device { get; }
 
         public string Scope { get; }
+
+        /// <summary>只供顯示、與控溫無關的元件（網路、電池）。</summary>
+        public bool DisplayOnly => Hardware.HardwareType is HardwareType.Network or HardwareType.Battery;
 
         public int LastSensorCount { get; set; }
 

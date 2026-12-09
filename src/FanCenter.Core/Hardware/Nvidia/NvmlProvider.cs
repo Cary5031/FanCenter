@@ -5,7 +5,7 @@ using FanCenter.Core.Model;
 namespace FanCenter.Core.Hardware.Nvidia;
 
 /// <summary>
-/// NVML：可信的板卡功耗、功耗上限（可調）、降頻原因。
+/// NVML：可信的板卡功耗、功耗上限（可調）、降頻原因、顯示記憶體用量。
 /// 若同一張 GPU 沒有 LHM 感測器，另外提供溫度與使用率作為備援。
 /// </summary>
 public sealed class NvmlProvider : IHardwareProvider
@@ -87,6 +87,16 @@ public sealed class NvmlProvider : IHardwareProvider
                 gpu.Reasons = Add(device, "nvml/clock-reasons", "降頻原因 (NVML)", SensorKind.Other, SensorRole.GpuThrottleReasons, 1);
             }
 
+            // 顯示記憶體用量：LHM 在多張 NVIDIA 卡時會把第一張卡的數值套到每一張，改由 NVML 依卡讀取
+            gpu.MemoryApi = ProbeMemoryApi(handle);
+            if (gpu.MemoryApi != MemoryApi.None)
+            {
+                gpu.MemoryUsed = Add(device, "nvml/mem-used", "顯示記憶體已用 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
+                gpu.MemoryFree = Add(device, "nvml/mem-free", "顯示記憶體可用 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
+                gpu.MemoryTotal = Add(device, "nvml/mem-total", "顯示記憶體總量 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
+                gpu.MemoryLoad = Add(device, "nvml/mem-load", "顯示記憶體使用率 (NVML)", SensorKind.Load, SensorRole.None, 10);
+            }
+
             if (!hadSensors)
             {
                 // 備援感測器（LHM 不可用時）
@@ -112,12 +122,13 @@ public sealed class NvmlProvider : IHardwareProvider
                   + (guarded > 0 ? "，休眠中的 GPU 不喚醒" : string.Empty);
     }
 
-    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role, int priority)
+    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role, int priority, string? unit = null)
     {
         var sensor = new Sensor($"{device.Id}/{key}", name, kind, device, Name)
         {
             Role = role,
             RolePriority = priority,
+            CustomUnit = unit,
         };
         device.Sensors.Add(sensor);
         return sensor;
@@ -188,6 +199,15 @@ public sealed class NvmlProvider : IHardwareProvider
             gpu.Reasons.SetValue(NvmlNative.nvmlDeviceGetCurrentClocksEventReasons(gpu.Handle, out var bits) == NvmlNative.Success ? bits : null, nowUtc);
         }
 
+        if (gpu.MemoryApi != MemoryApi.None)
+        {
+            var memory = ReadMemory(gpu.Handle, gpu.MemoryApi);
+            gpu.MemoryUsed?.SetValue(memory?.Used / Mebibyte, nowUtc);
+            gpu.MemoryFree?.SetValue(memory?.Free / Mebibyte, nowUtc);
+            gpu.MemoryTotal?.SetValue(memory?.Total / Mebibyte, nowUtc);
+            gpu.MemoryLoad?.SetValue(memory is { Total: > 0 } m ? 100.0 * m.Used / m.Total : null, nowUtc);
+        }
+
         if (gpu.Temperature is not null)
         {
             gpu.Temperature.SetValue(NvmlNative.nvmlDeviceGetTemperature(gpu.Handle, 0, out var t) == NvmlNative.Success && t > 0 ? t : null, nowUtc);
@@ -203,6 +223,45 @@ public sealed class NvmlProvider : IHardwareProvider
         }
 
         gpu.Guard.Polled(utilization, nowUtc);
+    }
+
+    private const double Mebibyte = 1024 * 1024;
+
+    internal enum MemoryApi
+    {
+        None,
+        V1,
+        V2,
+    }
+
+    /// <summary>優先用 v2（已用量不含驅動保留，與 nvidia-smi 一致），舊驅動沒有 v2 時退回 v1。</summary>
+    private static MemoryApi ProbeMemoryApi(IntPtr handle)
+    {
+        try
+        {
+            var v2 = NvmlNative.MemoryInfoV2.Create();
+            if (NvmlNative.nvmlDeviceGetMemoryInfo_v2(handle, ref v2) == NvmlNative.Success && v2.Total > 0)
+            {
+                return MemoryApi.V2;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // 舊版驅動
+        }
+
+        return NvmlNative.nvmlDeviceGetMemoryInfo(handle, out var v1) == NvmlNative.Success && v1.Total > 0 ? MemoryApi.V1 : MemoryApi.None;
+    }
+
+    private static (double Total, double Free, double Used)? ReadMemory(IntPtr handle, MemoryApi api)
+    {
+        if (api == MemoryApi.V2)
+        {
+            var v2 = NvmlNative.MemoryInfoV2.Create();
+            return NvmlNative.nvmlDeviceGetMemoryInfo_v2(handle, ref v2) == NvmlNative.Success ? (v2.Total, v2.Free, v2.Used) : null;
+        }
+
+        return NvmlNative.nvmlDeviceGetMemoryInfo(handle, out var v1) == NvmlNative.Success ? (v1.Total, v1.Free, v1.Used) : null;
     }
 
     private void MarkLost(NvmlGpu gpu)
@@ -256,6 +315,16 @@ public sealed class NvmlProvider : IHardwareProvider
         public Sensor? UtilGpu { get; set; }
 
         public Sensor? UtilMemory { get; set; }
+
+        public MemoryApi MemoryApi { get; set; }
+
+        public Sensor? MemoryUsed { get; set; }
+
+        public Sensor? MemoryFree { get; set; }
+
+        public Sensor? MemoryTotal { get; set; }
+
+        public Sensor? MemoryLoad { get; set; }
 
         public NvmlPowerLimitChannel? Channel { get; set; }
 

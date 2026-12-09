@@ -78,6 +78,29 @@ internal static class NvmlNative
         public uint Memory;
     }
 
+    /// <summary>nvmlMemory_t（舊版）：已用量含驅動保留的部分。單位 bytes。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MemoryInfo
+    {
+        public ulong Total;
+        public ulong Free;
+        public ulong Used;
+    }
+
+    /// <summary>nvmlMemory_v2_t：已用量不含驅動保留的部分（與 nvidia-smi 一致）。單位 bytes。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MemoryInfoV2
+    {
+        public uint Version;
+        public ulong Total;
+        public ulong Reserved;
+        public ulong Free;
+        public ulong Used;
+
+        /// <summary>NVML_STRUCT_VERSION(Memory, 2)：結構大小 | (版本 &lt;&lt; 24)。</summary>
+        public static MemoryInfoV2 Create() => new() { Version = (uint)Marshal.SizeOf<MemoryInfoV2>() | (2u << 24) };
+    }
+
     [DllImport(Lib)] public static extern int nvmlInit_v2();
     [DllImport(Lib)] public static extern int nvmlShutdown();
     [DllImport(Lib)] public static extern IntPtr nvmlErrorString(int result);
@@ -93,6 +116,8 @@ internal static class NvmlNative
     [DllImport(Lib)] public static extern int nvmlDeviceGetTemperature(IntPtr device, int sensorType, out uint temperature);
     [DllImport(Lib)] public static extern int nvmlDeviceGetUtilizationRates(IntPtr device, out Utilization utilization);
     [DllImport(Lib)] public static extern int nvmlDeviceGetCurrentClocksEventReasons(IntPtr device, out ulong reasons);
+    [DllImport(Lib)] public static extern int nvmlDeviceGetMemoryInfo(IntPtr device, out MemoryInfo memory);
+    [DllImport(Lib)] public static extern int nvmlDeviceGetMemoryInfo_v2(IntPtr device, ref MemoryInfoV2 memory);
 
     public static string ErrorString(int result)
     {

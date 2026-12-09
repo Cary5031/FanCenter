@@ -175,8 +175,8 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
         if (ReadPerformance(handle) is not null)
         {
             disk.Activity = Add(disk, "activity", "使用率（活動時間）", SensorKind.Load, SensorRole.None, 10);
-            disk.ReadRate = Add(disk, "read-rate", "讀取速度", SensorKind.Other, SensorRole.None, 10, "MB/s");
-            disk.WriteRate = Add(disk, "write-rate", "寫入速度", SensorKind.Other, SensorRole.None, 10, "MB/s");
+            disk.ReadRate = Add(disk, "read-rate", "讀取速度", SensorKind.Throughput, SensorRole.None, 10, "MB/s");
+            disk.WriteRate = Add(disk, "write-rate", "寫入速度", SensorKind.Throughput, SensorRole.None, 10, "MB/s");
         }
 
         disk.UsedSpace = Add(disk, "used-space", "已用空間", SensorKind.Load, SensorRole.None, 10);

@@ -15,6 +15,9 @@ public enum SensorKind
     Data,
     Level,
     Other,
+
+    /// <summary>傳輸速率（網路上傳／下載、儲存裝置讀寫）；預設單位 KB/s，感測器可自訂（例如 MB/s）。</summary>
+    Throughput,
 }
 
 /// <summary>裝置種類。</summary>
@@ -29,6 +32,8 @@ public enum DeviceKind
     Cooler,
     Psu,
     Other,
+    Battery,
+    Network,
 }
 
 /// <summary>
@@ -73,6 +78,7 @@ public static class SensorUnits
         SensorKind.Energy => "mWh",
         SensorKind.Data => "GB",
         SensorKind.Level => "%",
+        SensorKind.Throughput => "KB/s",
         _ => "",
     };
 }

@@ -32,6 +32,7 @@ public static class ProviderFactory
             new RyzenSmuProvider(log, journal, config.EnableRyzenSmuControl, peer),
             new EnergyMeterProvider(log),
             new CpuBoostPolicyProvider(log),
+            new AcpiThermalZoneProvider(log),
         };
     }
 

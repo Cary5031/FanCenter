@@ -254,6 +254,7 @@ public sealed partial class SensorRowViewModel : ObservableObject
         SensorKind.Energy => "能量",
         SensorKind.Data => "資料",
         SensorKind.Level => "等級",
+        SensorKind.Throughput => "傳輸速率",
         _ => "其他",
     };
 
@@ -286,7 +287,8 @@ public sealed partial class SensorRowViewModel : ObservableObject
         {
             SensorKind.Temperature => "0.0",
             SensorKind.Fan or SensorKind.Clock or SensorKind.Control or SensorKind.Energy => "0",
-            SensorKind.Power or SensorKind.Load or SensorKind.Level => "0.0",
+            SensorKind.Power or SensorKind.Load or SensorKind.Level or SensorKind.Throughput => "0.0",
+            SensorKind.Data when _info.Unit == "MB" => "0",
             SensorKind.Voltage => "0.000",
             SensorKind.Current or SensorKind.Data => "0.00",
             _ => "0.##",
