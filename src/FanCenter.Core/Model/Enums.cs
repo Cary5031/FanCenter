@@ -18,6 +18,9 @@ public enum SensorKind
 
     /// <summary>傳輸速率（網路上傳／下載、儲存裝置讀寫）；預設單位 KB/s，感測器可自訂（例如 MB/s）。</summary>
     Throughput,
+
+    /// <summary>電阻（mΩ），例如顯示卡供電線材與接頭的電阻變化。</summary>
+    Resistance,
 }
 
 /// <summary>裝置種類。</summary>
@@ -79,6 +82,7 @@ public static class SensorUnits
         SensorKind.Data => "GB",
         SensorKind.Level => "%",
         SensorKind.Throughput => "KB/s",
+        SensorKind.Resistance => "mΩ",
         _ => "",
     };
 }

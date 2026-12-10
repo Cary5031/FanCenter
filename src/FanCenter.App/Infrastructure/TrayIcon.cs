@@ -93,6 +93,12 @@ public sealed class TrayIcon : IDisposable
 
     public void ShowBalloon(string title, string text) => _icon.ShowBalloonTip(4000, title, text, ToolTipIcon.Info);
 
+    /// <summary>需要使用者處理的警示（標題最多 63 字、內文最多 255 字，超過的部分截掉）。</summary>
+    public void ShowAlert(string title, string text, bool critical) =>
+        _icon.ShowBalloonTip(10000, Clip(title, 63), Clip(text, 255), critical ? ToolTipIcon.Error : ToolTipIcon.Warning);
+
+    private static string Clip(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+
     public void Dispose()
     {
         _icon.Visible = false;

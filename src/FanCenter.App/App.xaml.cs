@@ -26,6 +26,9 @@ public partial class App : Application
     private bool _balloonShown;
     private DateTime _lastTrayUpdate;
 
+    /// <summary>已跳過系統匣通知的警示與當時的等級（警示消失後移除，再出現時會再通知）。</summary>
+    private readonly Dictionary<string, AlertSeverity> _notifiedAlerts = new();
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -270,6 +273,7 @@ public partial class App : Application
 
     private void OnRefreshed(EngineSnapshot snapshot)
     {
+        NotifyAlerts(snapshot);
         if (_tray is null || _viewModel is null || DateTime.UtcNow - _lastTrayUpdate < TimeSpan.FromSeconds(2))
         {
             return;
@@ -279,6 +283,38 @@ public partial class App : Application
         var overview = _viewModel.Overview;
         _tray.SetTooltip(overview.TooltipText());
         _tray.SetState(overview.SmartActive, overview.Profile, overview.AnyControlled);
+    }
+
+    /// <summary>需要使用者處理的警示（<see cref="EngineAlert.Notify"/>）出現或升級時，跳出系統匣通知。</summary>
+    private void NotifyAlerts(EngineSnapshot snapshot)
+    {
+        if (_tray is null)
+        {
+            return;
+        }
+
+        var active = new HashSet<string>();
+        foreach (var alert in snapshot.Alerts)
+        {
+            if (!alert.Notify)
+            {
+                continue;
+            }
+
+            active.Add(alert.Key);
+            if (_notifiedAlerts.TryGetValue(alert.Key, out var shown) && shown >= alert.Severity)
+            {
+                continue;
+            }
+
+            _notifiedAlerts[alert.Key] = alert.Severity;
+            _tray.ShowAlert(alert.Title, alert.Message, alert.Severity == AlertSeverity.Critical);
+        }
+
+        foreach (var key in _notifiedAlerts.Keys.Where(k => !active.Contains(k)).ToList())
+        {
+            _notifiedAlerts.Remove(key);
+        }
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)

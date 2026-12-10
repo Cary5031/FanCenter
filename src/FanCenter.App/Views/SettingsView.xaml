@@ -138,6 +138,24 @@
                                    Text="FanCenter 內附官方數位簽章的安裝程式，安裝時不需網路；LibreHardwareMonitor 透過它讀取 CPU 與主機板的低階感測器。"
                                    Visibility="{Binding CanInstallPawnIo, Converter={StaticResource Visible}}" />
                     </StackPanel>
+
+                    <!-- 顯示卡供電接頭：各路線材接頭的電阻監測 -->
+                    <StackPanel Visibility="{Binding ShowRailMonitor, Converter={StaticResource Visible}}">
+                        <Rectangle Style="{StaticResource Divider}" Margin="0,2,0,12" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="顯示卡供電接頭" FontSize="13" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding RailMonitorStatus}" Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="重設電阻基準" Command="{Binding ResetRailBaselinesCommand}" VerticalAlignment="Top" Margin="10,0,0,0" Padding="12,4" FontSize="12" />
+                        </Grid>
+                        <TextBlock Style="{StaticResource Text.Caption}" TextWrapping="Wrap" TextTrimming="None" Margin="0,6,0,0"
+                                   Text="顯示卡高負載時，FanCenter 會學習各路線材接頭（例如 8-pin）的正常電阻；之後某一路的電阻明顯變大（接頭鬆脫、氧化或燒熔），就發出警示並跳出系統匣通知。換過或重新插拔電源線之後，請重設基準。" />
+                    </StackPanel>
                     </StackPanel>
                 </c:HudPanel>
 

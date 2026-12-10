@@ -7,18 +7,28 @@ namespace FanCenter.Core.Hardware.Nvidia;
 /// <summary>
 /// NVML：可信的板卡功耗、功耗上限（可調）、降頻原因、顯示記憶體用量。
 /// 若同一張 GPU 沒有 LHM 感測器，另外提供溫度與使用率作為備援。
-/// 另外用 NVAPI 讀各供電輸入（PCIe 插槽、8-pin 等）的功耗與電流，只供顯示（見 <see cref="GpuPowerRails"/>）。
+/// 另外用 NVAPI 讀各供電輸入（PCIe 插槽、8-pin 等）的功耗與電流，只供顯示（見 <see cref="GpuPowerRails"/>），
+/// 並用它們監測各路線材接頭的電阻（見 <see cref="RailResistanceMonitor"/>）。
 /// </summary>
-public sealed class NvmlProvider : IHardwareProvider
+public sealed class NvmlProvider : IHardwareProvider, IProviderAlerts
 {
+    /// <summary>學習中的接頭電阻累積量多久存一次檔（毫秒）。</summary>
+    private const long RailSaveIntervalMs = 5 * 60 * 1000;
+
     private readonly ILogSink _log;
     private readonly List<NvmlGpu> _gpus = new();
+    private readonly RailBaselineStore _railStore;
+    private long _lastRailSave;
+    private bool _railSaveFailed;
     private bool _initialized;
     private string _status = "尚未啟動";
 
-    public NvmlProvider(ILogSink log)
+    /// <param name="railBaselinePath">接頭電阻基準的存檔位置（power-rails.json）；null 表示不讀也不寫。</param>
+    /// <param name="railBaselinesReadOnly">只讀取學到的基準，不寫入（命令列工具）。</param>
+    public NvmlProvider(ILogSink log, string? railBaselinePath = null, bool railBaselinesReadOnly = false)
     {
         _log = log;
+        _railStore = new RailBaselineStore(railBaselinePath, railBaselinesReadOnly);
     }
 
     public string Name => "NVIDIA NVML";
@@ -128,8 +138,10 @@ public sealed class NvmlProvider : IHardwareProvider
         Update(DateTime.UtcNow);
         var guarded = _gpus.Count(g => g.PnpNode is not null);
         var withRails = _gpus.Count(g => g.Rails is not null);
+        var monitored = _gpus.Count(g => g.RailMonitor is not null);
         _status = $"{_gpus.Count} 張 NVIDIA GPU，{controllable} 張可調整功耗上限"
                   + (withRails > 0 ? $"，{withRails} 張可讀各供電輸入" : string.Empty)
+                  + (monitored > 0 ? $"，{monitored} 張監測接頭電阻" : string.Empty)
                   + (guarded > 0 ? "，休眠中的 GPU 不喚醒" : string.Empty);
     }
 
@@ -173,6 +185,46 @@ public sealed class NvmlProvider : IHardwareProvider
         gpu.Rails = rails;
         var names = string.Join("、", rails.Readings.Select(r => $"{r.Rail.Name} {r.Watts:0.0} W"));
         _log.Info($"[{Name}] {gpu.Device.Name} 各供電輸入：{names}（NVAPI 未公開查詢，只供顯示）");
+        AddRailMonitor(gpu);
+    }
+
+    /// <summary>有電流讀數的供電輸入至少兩路、其中至少一路是線材接頭，才監測接頭電阻。</summary>
+    private void AddRailMonitor(NvmlGpu gpu)
+    {
+        var measured = gpu.RailSensors.Where(s => s.Current is not null).ToList();
+        if (measured.Count < 2 || measured.All(s => s.Reading.Rail.IsSlot))
+        {
+            return;
+        }
+
+        var specs = measured.Select(s => new RailSpec(s.Reading.Rail.Name, s.Reading.Rail.RatedAmps, !s.Reading.Rail.IsSlot)).ToList();
+        var key = RailBaselineStore.KeyFor(GpuIdentity(gpu));
+        var monitor = new RailResistanceMonitor(specs, _railStore.Get(key));
+        gpu.RailMonitor = monitor;
+        gpu.RailKey = key;
+        gpu.RailInputs.AddRange(measured);
+        for (var i = 0; i < specs.Count; i++)
+        {
+            if (specs[i].Monitored)
+            {
+                var sensor = Add(gpu.Device, $"nvapi/input-{measured[i].Reading.Rail.Channel}/resistance", Label(specs[i].Name, "電阻變化"), SensorKind.Resistance, SensorRole.None, 10, source: NvApiSource);
+                gpu.ResistanceSensors.Add((i, sensor));
+            }
+        }
+
+        gpu.BaselineProgress = Add(gpu.Device, "nvapi/rail-baseline", "接頭電阻基準學習進度", SensorKind.Other, SensorRole.None, 10, unit: "%", source: NvApiSource);
+        _log.Info(monitor.State.LearnedUtc is DateTime learned
+            ? $"[{Name}] {gpu.Device.Name} 接頭電阻監測：使用 {learned.ToLocalTime():yyyy-MM-dd HH:mm} 學到的基準"
+            : $"[{Name}] {gpu.Device.Name} 接頭電阻監測：學習基準中（{monitor.LearningProgress * 100:0}%），需要顯示卡高負載時的資料");
+    }
+
+    /// <summary>區分不同顯示卡用的識別碼：NVML 的 UUID，讀不到時用名稱與 PCI 位址。</summary>
+    private static string GpuIdentity(NvmlGpu gpu)
+    {
+        var uuid = new byte[96];
+        return NvmlNative.nvmlDeviceGetUUID(gpu.Handle, uuid, (uint)uuid.Length) == NvmlNative.Success && NvmlNative.DecodeString(uuid) is { Length: > 0 } id
+            ? id
+            : $"{gpu.Device.Name}|{gpu.BusId}";
     }
 
     /// <summary>「8-pin #1」＋「功耗」→「8-pin #1 功耗」；「PCIe 插槽」＋「功耗」→「PCIe 插槽功耗」。</summary>
@@ -277,6 +329,11 @@ public sealed class NvmlProvider : IHardwareProvider
                 s.Current?.SetValue(s.Reading.Amps, nowUtc);
                 s.Voltage?.SetValue(s.Reading.Volts, nowUtc);
             }
+
+            if (gpu.RailMonitor is { } monitor)
+            {
+                FeedRailMonitor(gpu, monitor, nowUtc);
+            }
         }
 
         if (gpu.Temperature is not null)
@@ -335,6 +392,159 @@ public sealed class NvmlProvider : IHardwareProvider
         return NvmlNative.nvmlDeviceGetMemoryInfo(handle, out var v1) == NvmlNative.Success ? (v1.Total, v1.Free, v1.Used) : null;
     }
 
+    // ───────────────────────────── 接頭電阻監測 ─────────────────────────────
+
+    private void FeedRailMonitor(NvmlGpu gpu, RailResistanceMonitor monitor, DateTime nowUtc)
+    {
+        var volts = gpu.RailInputs.Select(s => s.Reading.Volts).ToList();
+        var amps = gpu.RailInputs.Select(s => s.Reading.Amps).ToList();
+        foreach (var e in monitor.Add(volts, amps, nowUtc))
+        {
+            LogRailEvent(gpu, monitor, e);
+        }
+
+        foreach (var (rail, sensor) in gpu.ResistanceSensors)
+        {
+            sensor.SetValue(monitor.DeltaMilliohms(rail), nowUtc);
+        }
+
+        gpu.BaselineProgress?.SetValue(Math.Floor(monitor.LearningProgress * 100), nowUtc);
+        if (monitor.Dirty && _railStore.CanSave && Environment.TickCount64 - _lastRailSave >= RailSaveIntervalMs)
+        {
+            SaveRails();
+        }
+    }
+
+    private void LogRailEvent(NvmlGpu gpu, RailResistanceMonitor monitor, RailMonitorEvent e)
+    {
+        var prefix = $"[{Name}] {gpu.Device.Name}";
+        switch (e)
+        {
+            case BaselineLearned learned:
+                var estimates = string.Join("、", monitor.Rails.Select((r, i) => $"{r.Name} {learned.ResistanceMilliohms[i]:0.0} mΩ"));
+                _log.Info($"{prefix} 已學會接頭電阻基準（模型誤差 {learned.RmsMillivolts:0.0} mV；估計電阻 {estimates}，只供參考）");
+                SaveRails();
+                break;
+            case BaselineRejected rejected:
+                _log.Info($"{prefix} 接頭電阻基準的模型誤差偏大（{rejected.RmsMillivolts:0.0} mV），先不採用，繼續收集資料");
+                break;
+            case HealthChanged changed when changed.To >= RailHealth.Warning:
+                var rail = monitor.Rails[changed.Rail];
+                _log.Warn($"{prefix} {rail.Name} 的線材與接頭電阻比基準高 {changed.DeltaMilliohms:0.0} mΩ"
+                          + $"（以額定 {rail.RatedAmps:0.#} A 估算多發熱約 {changed.HeatWatts:0.0} W）：{(changed.To == RailHealth.Critical ? "警告" : "注意")}");
+                break;
+            case HealthChanged changed when changed.From >= RailHealth.Warning:
+                _log.Info($"{prefix} {monitor.Rails[changed.Rail].Name} 的電阻變化回到正常範圍（{changed.DeltaMilliohms:+0.0;-0.0;0.0} mΩ）");
+                break;
+            case LoadSessionEnded session:
+                var deltas = string.Join("、", session.Deltas.Select(d =>
+                    $"{monitor.Rails[d.Rail].Name} {(d.DeltaMilliohms is double v ? $"{v:+0.0;-0.0;0.0} mΩ" : "資料不足")}"));
+                _log.Info($"{prefix} 高負載 {session.Duration.TotalMinutes:0} 分鐘，接頭電阻變化：{deltas}");
+                break;
+        }
+    }
+
+    private void SaveRails()
+    {
+        _lastRailSave = Environment.TickCount64;
+        if (!_railStore.CanSave)
+        {
+            return;
+        }
+
+        foreach (var gpu in _gpus)
+        {
+            if (gpu.RailMonitor is { } monitor && gpu.RailKey is { } key)
+            {
+                _railStore.Put(key, monitor.State);
+            }
+        }
+
+        try
+        {
+            _railStore.Save();
+            foreach (var gpu in _gpus)
+            {
+                gpu.RailMonitor?.MarkSaved();
+            }
+
+            _railSaveFailed = false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (!_railSaveFailed)
+            {
+                _log.Warn($"[{Name}] 儲存接頭電阻基準失敗", ex);
+                _railSaveFailed = true;
+            }
+        }
+    }
+
+    /// <summary>清除所有顯示卡的接頭電阻基準，在下一次高負載時重新學習（例如換過電源線之後）。只在控制引擎執行緒呼叫。</summary>
+    public void ResetRailBaselines()
+    {
+        if (!_gpus.Any(g => g.RailMonitor is not null))
+        {
+            return;
+        }
+
+        foreach (var gpu in _gpus)
+        {
+            gpu.RailMonitor?.Reset();
+        }
+
+        try
+        {
+            _railStore.Clear();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warn($"[{Name}] 刪除接頭電阻基準檔失敗", ex);
+        }
+
+        SaveRails();
+        _log.Info($"[{Name}] 已重設接頭電阻基準，會在顯示卡高負載時重新學習");
+    }
+
+    /// <summary>電阻明顯變大的線材接頭（介面縮在系統匣時也會跳出通知）。</summary>
+    public IEnumerable<ProviderAlert> Alerts
+    {
+        get
+        {
+            foreach (var gpu in _gpus)
+            {
+                if (gpu.RailMonitor is not { } monitor || !gpu.Device.PollingEnabled)
+                {
+                    continue;
+                }
+
+                for (var i = 0; i < monitor.Rails.Count; i++)
+                {
+                    if (monitor.Health(i) >= RailHealth.Warning && monitor.DeltaMilliohms(i) is double delta && monitor.HeatWatts(i) is double heat)
+                    {
+                        yield return new ProviderAlert(RailAlert(gpu.Device, monitor.Rails[i], monitor.Health(i), delta, heat), StickySeconds: 300);
+                    }
+                }
+            }
+        }
+    }
+
+    internal static Engine.EngineAlert RailAlert(Device device, RailSpec rail, RailHealth health, double deltaMilliohms, double heatWatts)
+    {
+        var critical = health == RailHealth.Critical;
+        var message = $"{device.Name} 的 {rail.Name}：線材與接頭的電阻比學到的基準高 {deltaMilliohms:0.0} mΩ，"
+                      + $"以額定電流 {rail.RatedAmps:0.#} A 估算，多發熱約 {heatWatts:0.0} W。"
+                      + (critical ? "建議先停止高負載或調低功耗上限，" : string.Empty)
+                      + "請檢查接頭是否插緊、有無變色或焦痕。剛換過或重新插拔電源線的話，請到設定頁重設電阻基準。";
+        return new Engine.EngineAlert(
+            $"rail-resistance:{device.Id}/{rail.Name}",
+            critical ? Engine.AlertSeverity.Critical : Engine.AlertSeverity.Warning,
+            critical ? "顯示卡供電接頭可能過熱" : "顯示卡供電接頭電阻變大",
+            message,
+            device.Id,
+            Notify: true);
+    }
+
     private void MarkLost(NvmlGpu gpu)
     {
         gpu.Lost = true;
@@ -343,6 +553,11 @@ public sealed class NvmlProvider : IHardwareProvider
 
     public void Dispose()
     {
+        if (_gpus.Any(g => g.RailMonitor?.Dirty == true))
+        {
+            SaveRails();
+        }
+
         if (_initialized)
         {
             try
@@ -412,6 +627,20 @@ public sealed class NvmlProvider : IHardwareProvider
         public GpuPowerRails? Rails { get; set; }
 
         public List<RailSensors> RailSensors { get; } = new();
+
+        /// <summary>接頭電阻監測；這張卡沒有足夠的供電輸入讀數時為 null。</summary>
+        public RailResistanceMonitor? RailMonitor { get; set; }
+
+        /// <summary>接頭電阻基準在 power-rails.json 裡的鍵。</summary>
+        public string? RailKey { get; set; }
+
+        /// <summary>參與監測的供電輸入（有電流讀數），順序和監測器的各路相同。</summary>
+        public List<RailSensors> RailInputs { get; } = new();
+
+        /// <summary>各路線材接頭的「電阻變化」感測器（第幾路、感測器）。</summary>
+        public List<(int Rail, Sensor Sensor)> ResistanceSensors { get; } = new();
+
+        public Sensor? BaselineProgress { get; set; }
     }
 
     internal sealed record RailSensors(PowerRailReading Reading, Sensor Power, Sensor? Current, Sensor? Voltage);

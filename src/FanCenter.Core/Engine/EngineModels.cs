@@ -12,7 +12,8 @@ public enum AlertSeverity
     Critical,
 }
 
-public sealed record EngineAlert(string Key, AlertSeverity Severity, string Title, string Message, string? DeviceId);
+/// <param name="Notify">介面縮在系統匣時也跳出通知（只用在可能造成損壞、需要使用者處理的狀況）。</param>
+public sealed record EngineAlert(string Key, AlertSeverity Severity, string Title, string Message, string? DeviceId, bool Notify = false);
 
 public sealed record SensorSample(double? Value, double? Min, double? Max);
 

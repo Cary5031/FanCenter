@@ -58,7 +58,7 @@ internal static class Commands
         WarnIfNotAdmin();
         var config = new ConfigStore(ConfigStore.DefaultDirectory).Load();
         var log = new AppLog(null, LogLevel.Info, echoToConsole: options.Has("verbose"));
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal: null, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal: null, config), log);
         hub.Open();
         Thread.Sleep(800);
         hub.Update(DateTime.UtcNow);
@@ -156,7 +156,7 @@ internal static class Commands
         var interval = Math.Max(0.25, options.Double("interval", 1));
         var config = new ConfigStore(ConfigStore.DefaultDirectory).Load();
         var log = new AppLog(null, LogLevel.Warning, echoToConsole: options.Has("verbose"));
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal: null, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal: null, config), log);
         hub.Open();
 
         var cancelled = false;
@@ -186,7 +186,7 @@ internal static class Commands
         var interval = Math.Clamp(options.Double("interval", 1), 0, 10);
         var config = new ConfigStore(ConfigStore.DefaultDirectory).Load();
         var log = new AppLog(null, LogLevel.Warning, echoToConsole: options.Has("verbose"));
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal: null, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal: null, config), log);
         var watch = Stopwatch.StartNew();
         hub.Open();
         Console.WriteLine($"初始化：{watch.Elapsed.TotalMilliseconds:0} ms");
@@ -438,7 +438,7 @@ internal static class Commands
             throw new CliException("有上次異常結束的還原記錄，請先執行「fancenter restore」");
         }
 
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal, config), log);
         hub.Open();
         var fans = hub.Fans.ToList();
         var fan = Resolve(fans, key, f => f.Id) ?? throw new CliException($"找不到風扇：{key}（請用 list 查看）");
@@ -514,7 +514,7 @@ internal static class Commands
             throw new CliException("有上次異常結束的還原記錄，請先執行「fancenter restore」");
         }
 
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal, config), log);
         hub.Open();
         var channels = hub.PowerLimits.ToList();
         var channel = Resolve(channels, key, c => c.Id) ?? throw new CliException($"找不到功耗通道：{key}（請用 list 查看）");
@@ -584,7 +584,7 @@ internal static class Commands
         Console.WriteLine($"還原記錄（{previous.UpdatedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}）：風扇 {previous.OwnedFans.Count} 個、功耗上限 {previous.PowerLimitRestore.Count} 個、效能模式 {previous.PowerModeRestore.Count} 個{(previous.Msi is null ? string.Empty : "、MSI EC 風扇曲線")}");
         var config = store.Load();
         var log = new AppLog(store.LogDirectory, LogLevel.Info, echoToConsole: true);
-        using var hub = new HardwareHub(ProviderFactory.CreateReal(log, journal, config), log);
+        using var hub = new HardwareHub(RealProviders(log, journal, config), log);
         using var engine = new ControlEngine(hub, config, new ModelStore(null), journal, log);
         engine.Initialize();
         engine.Shutdown();
@@ -638,6 +638,7 @@ internal static class Commands
         SensorKind.Data => "資料",
         SensorKind.Level => "等級",
         SensorKind.Throughput => "傳輸速率",
+        SensorKind.Resistance => "電阻",
         _ => "其他",
     };
 
@@ -650,6 +651,10 @@ internal static class Commands
 
     private static string F(double? value, string format = "0.0") =>
         value?.ToString(format, CultureInfo.InvariantCulture) ?? "-";
+
+    /// <summary>實體硬體的 provider。顯示卡接頭電阻基準只讀不寫：學習與存檔交給常駐的圖形介面。</summary>
+    private static List<IHardwareProvider> RealProviders(ILogSink log, RecoveryJournal? journal, AppConfig config) =>
+        ProviderFactory.CreateReal(log, journal, config, new ConfigStore(ConfigStore.DefaultDirectory).PowerRailsPath, powerRailsReadOnly: true);
 
     private static void WarnIfNotAdmin()
     {

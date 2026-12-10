@@ -9,6 +9,7 @@ using FanCenter.App.Infrastructure;
 using FanCenter.Core.Config;
 using FanCenter.Core.Diagnostics;
 using FanCenter.Core.Engine;
+using FanCenter.Core.Hardware.Nvidia;
 
 namespace FanCenter.App.ViewModels;
 
@@ -18,6 +19,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     private const int MaxLogRows = 200;
     private readonly AppHost _host;
     private bool _loading;
+
+    /// <summary>各張顯示卡的「接頭電阻基準學習進度」感測器（顯示卡名稱、感測器 Id）。</summary>
+    private List<(string Gpu, string SensorId)> _railBaselines = new();
 
     [ObservableProperty]
     private double _pollIntervalMs = 1000;
@@ -65,6 +69,12 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
 
     [ObservableProperty]
     private string _pawnIoStatus = string.Empty;
+
+    [ObservableProperty]
+    private bool _showRailMonitor;
+
+    [ObservableProperty]
+    private string _railMonitorStatus = string.Empty;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanInstallPawnIo))]
@@ -282,6 +292,10 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
 
     public void Rebuild(HardwareLayout layout, AppConfig config)
     {
+        _railBaselines = layout.Devices
+            .SelectMany(d => d.Sensors.Where(s => s.Id.EndsWith("/nvapi/rail-baseline", StringComparison.Ordinal)).Select(s => (d.Name, s.Id)))
+            .ToList();
+        ShowRailMonitor = _railBaselines.Count > 0;
         Providers.Clear();
         foreach (var p in layout.Providers)
         {
@@ -321,6 +335,37 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     {
         var count = _host.Models.Count;
         ModelText = count == 0 ? "尚未學習任何熱模型" : $"已保存 {count} 個熱模型";
+        if (ShowRailMonitor)
+        {
+            RailMonitorStatus = string.Join("\n", _railBaselines.Select(r => RailStatusText(r.Gpu, snapshot.Value(r.SensorId))));
+        }
+    }
+
+    internal static string RailStatusText(string gpu, double? progress) => progress switch
+    {
+        null => $"{gpu}：沒有讀數（顯示卡休眠中或停止讀取）",
+        >= 100 => $"{gpu}：已學會基準，持續比對各路接頭的電阻",
+        double p => $"{gpu}：學習基準中 {p:0}%（需要顯示卡高負載時的資料）",
+    };
+
+    [RelayCommand]
+    private void ResetRailBaselines()
+    {
+        var answer = MessageBox.Show(
+            "重設顯示卡供電接頭的電阻基準？\n換過或重新插拔電源線之後才需要重設。重設後要等顯示卡再跑一陣子高負載，才會重新開始比對。",
+            "FanCenter",
+            MessageBoxButton.OKCancel,
+            MessageBoxImage.Question);
+        if (answer == MessageBoxResult.OK)
+        {
+            _host.Engine.Post(hub =>
+            {
+                foreach (var provider in hub.Providers.OfType<NvmlProvider>())
+                {
+                    provider.ResetRailBaselines();
+                }
+            });
+        }
     }
 }
 

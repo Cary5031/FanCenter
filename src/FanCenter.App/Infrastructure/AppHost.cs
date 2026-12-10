@@ -39,7 +39,7 @@ public sealed class AppHost : IDisposable
         Models = new ModelStore(Store.ModelsPath);
         var providers = Simulated
             ? ProviderFactory.CreateSimulated(options.SimOffset)
-            : ProviderFactory.CreateReal(Log, journal, config);
+            : ProviderFactory.CreateReal(Log, journal, config, Store.PowerRailsPath);
         _hub = new HardwareHub(providers, Log);
         Engine = new ControlEngine(_hub, config, Models, journal, Log) { TimeScale = Simulated ? options.TimeScale : 1 };
         Engine.SnapshotReady += History.Record;

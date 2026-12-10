@@ -107,6 +107,7 @@ internal static class NvmlNative
     [DllImport(Lib)] public static extern int nvmlDeviceGetCount_v2(out uint count);
     [DllImport(Lib)] public static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
     [DllImport(Lib)] public static extern int nvmlDeviceGetName(IntPtr device, byte[] name, uint length);
+    [DllImport(Lib)] public static extern int nvmlDeviceGetUUID(IntPtr device, byte[] uuid, uint length);
     [DllImport(Lib)] public static extern int nvmlDeviceGetPciInfo_v3(IntPtr device, ref PciInfo pci);
     [DllImport(Lib)] public static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint milliwatts);
     [DllImport(Lib)] public static extern int nvmlDeviceGetPowerManagementLimit(IntPtr device, out uint milliwatts);

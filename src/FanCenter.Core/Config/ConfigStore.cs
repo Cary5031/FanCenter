@@ -21,6 +21,9 @@ public sealed class ConfigStore
 
     public string RecoveryPath => Path.Combine(Directory, "recovery.json");
 
+    /// <summary>顯示卡各路供電接頭的電阻基準（學習中的累積量與學到的基準）。</summary>
+    public string PowerRailsPath => Path.Combine(Directory, "power-rails.json");
+
     public string LogDirectory => Path.Combine(Directory, "logs");
 
     public static string DefaultDirectory =>

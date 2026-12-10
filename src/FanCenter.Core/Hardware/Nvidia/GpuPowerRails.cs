@@ -17,7 +17,14 @@ internal sealed record PowerPolicy(int Domain, int Type, int Channel, int Unit, 
 /// <param name="PowerDomain">功耗項目編號。</param>
 /// <param name="CurrentDomain">電流項目編號；沒有對應的電流項目時為 null。</param>
 /// <param name="DefaultLimitWatts">驅動的預設功耗上限（W），用來判斷接頭種類。</param>
-internal sealed record PowerRail(string Name, int Channel, int PowerDomain, int? CurrentDomain, double DefaultLimitWatts);
+internal sealed record PowerRail(string Name, int Channel, int PowerDomain, int? CurrentDomain, double DefaultLimitWatts)
+{
+    /// <summary>PCIe 插槽（不是線材接頭）。</summary>
+    public bool IsSlot => DefaultLimitWatts <= GpuPowerRails.SlotMaxWatts;
+
+    /// <summary>額定電流（A）：預設功耗上限 ÷ 12 V。</summary>
+    public double RatedAmps => DefaultLimitWatts / 12.0;
+}
 
 /// <summary>一路供電輸入的最新讀數。</summary>
 internal sealed class PowerRailReading
@@ -65,6 +72,9 @@ internal sealed class GpuPowerRails
     internal const int TypeInputCurrent = 4;
     internal const int UnitPower = 0;
     internal const int UnitCurrent = 1;
+
+    /// <summary>預設上限在這個值（W）以下的是 PCIe 插槽（12 V 為 66 W）。</summary>
+    internal const double SlotMaxWatts = 70;
 
     /// <summary>電流低於此值（A）時不推算電壓，避免除以接近 0 的數字。</summary>
     internal const double MinAmpsForVoltage = 0.05;
@@ -274,7 +284,7 @@ internal sealed class GpuPowerRails
     /// </summary>
     internal static string ConnectorKind(double defaultWatts) => defaultWatts switch
     {
-        <= 70 => "PCIe 插槽",
+        <= SlotMaxWatts => "PCIe 插槽",
         <= 80 => "6-pin",
         <= 160 => "8-pin",
         >= 300 => "16-pin",
