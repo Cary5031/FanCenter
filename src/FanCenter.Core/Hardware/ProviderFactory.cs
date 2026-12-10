@@ -2,6 +2,7 @@ using FanCenter.Core.Config;
 using FanCenter.Core.Diagnostics;
 using FanCenter.Core.Engine;
 using FanCenter.Core.Hardware.Amd;
+using FanCenter.Core.Hardware.Dell;
 using FanCenter.Core.Hardware.Lhm;
 using FanCenter.Core.Hardware.Minisforum;
 using FanCenter.Core.Hardware.Msi;
@@ -15,7 +16,7 @@ public static class ProviderFactory
 {
     /// <summary>
     /// 實體硬體的 provider。順序有意義：LHM 先建立 CPU／GPU／主機板裝置，
-    /// NVML、AMD 驅動讀數、Ryzen SMU、能源計量、CPU 加速策略、Minisforum EC 再掛到同一個裝置上。
+    /// NVML、AMD 驅動讀數、Ryzen SMU、能源計量、CPU 加速策略、Minisforum EC、Dell DDV 再掛到同一個裝置上。
     /// </summary>
     public static List<IHardwareProvider> CreateReal(ILogSink log, RecoveryJournal? journal, AppConfig config)
     {
@@ -29,6 +30,7 @@ public static class ProviderFactory
             new NvmeStorageProvider(log),
             new MsiEcProvider(log, journal, config.EnableMsiEcControl),
             new MinisforumEcProvider(log, config.EnableMinisforumEcControl, peer),
+            new DellDdvProvider(log),
             new RyzenSmuProvider(log, journal, config.EnableRyzenSmuControl, peer),
             new EnergyMeterProvider(log),
             new CpuBoostPolicyProvider(log),

@@ -40,6 +40,7 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 | NVIDIA NVML（驅動內建 `nvml.dll`） | 板卡功耗、功耗上限、降頻原因、顯示記憶體用量、使用率 | 功耗上限 |
 | MSI 筆電 EC（BIOS ACPI-WMI，不需安裝驅動） | CPU／GPU 風扇轉速、EC 溫度、Shift 模式 | 風扇曲線與 Shift 模式（**實驗性**，需在設定開啟並重新啟動；僅限已驗證韌體 `15A1EMS1`、`15A2EMS1`、`15A3EMS1`） |
 | Minisforum EC（AI X1 Pro，經 PawnIO） | CPU 與主機板溫度、主風扇／副風扇轉速表（%） | 主風扇（只能調高）、副風扇（記憶體／SSD）；僅限主機板 F8BAC、BIOS 1.08 的已知配置 |
+| Dell BIOS DDV（ACPI-WMI，不需安裝驅動） | 風扇轉速（RPM） | —（DDV 只能讀取，風扇顯示為「僅監控」） |
 | Ryzen SMU（Ryzen AI 300 Strix Point，經 PawnIO） | STAPM／PPT Fast／PPT Slow 功耗上限 | CPU 功耗上限 15–75 W |
 | AMD 顯示驅動（ADL PMLog） | 內顯 GFX 溫度、ASIC 功耗、NPU 使用率與時脈、VCN 時脈 | — |
 | Windows 儲存裝置（唯讀 IOCTL） | SSD 溫度（NVMe 複合溫度、各感測器、警告／臨界門檻）、健康（剩餘壽命、備用空間、嚴重警告）、讀寫速度、使用率 | — |
@@ -318,7 +319,7 @@ FanCenter.exe --simulate --timescale 20 --sim-offset 300 --screenshot D:\shots -
 ```text
 src/
   FanCenter.Core/          核心程式庫
-    Hardware/              硬體來源：Lhm、Nvidia（NVML）、Msi（EC／WMI）、Minisforum（AI X1 Pro EC）、Amd（Ryzen SMU、ADL）、
+    Hardware/              硬體來源：Lhm、Nvidia（NVML）、Msi（EC／WMI）、Minisforum（AI X1 Pro EC）、Dell（DDV WMI）、Amd（Ryzen SMU、ADL）、
                            PawnIO（EC／SMU 低階存取）、Windows（RAPL、電源計畫、PnP 電源狀態、NVMe、ACPI 熱區、實體網路卡）、Simulation
     Control/               訊號調理、智慧控制器、熱模型、各溫度角色的調校參數
     Engine/                控制引擎（單一控制執行緒）、快照、還原記錄、控制者鎖
