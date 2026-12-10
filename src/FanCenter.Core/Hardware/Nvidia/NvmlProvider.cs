@@ -7,6 +7,7 @@ namespace FanCenter.Core.Hardware.Nvidia;
 /// <summary>
 /// NVML：可信的板卡功耗、功耗上限（可調）、降頻原因、顯示記憶體用量。
 /// 若同一張 GPU 沒有 LHM 感測器，另外提供溫度與使用率作為備援。
+/// 另外用 NVAPI 讀各供電輸入（PCIe 插槽、8-pin 等）的功耗與電流，只供顯示（見 <see cref="GpuPowerRails"/>）。
 /// </summary>
 public sealed class NvmlProvider : IHardwareProvider
 {
@@ -42,6 +43,7 @@ public sealed class NvmlProvider : IHardwareProvider
         }
 
         _initialized = true;
+        var nvapiGpus = NvApiNative.EnumerateGpus();
         NvmlNative.nvmlDeviceGetCount_v2(out var count);
         var ordinals = new Dictionary<string, int>();
         var controllable = 0;
@@ -112,19 +114,77 @@ public sealed class NvmlProvider : IHardwareProvider
                 gpu.PowerState = Add(device, "pnp/power-state", "電源狀態", SensorKind.Other, SensorRole.GpuPowerState, 1);
             }
 
+            // 各供電輸入（NVAPI）：依 PCI 匯流排編號找到同一張卡；休眠中的卡不探測，以免喚醒
+            var asleep = gpu.PnpNode is uint pnp && DevicePowerState.Read(pnp) == 3;
+            if (!asleep && PciBus(busId) is uint bus && nvapiGpus.FirstOrDefault(g => g.Bus == bus).Handle is var nvapiHandle && nvapiHandle != IntPtr.Zero)
+            {
+                AddPowerRails(gpu, nvapiHandle);
+            }
+
             _gpus.Add(gpu);
         }
 
         registry.MarkChanged();
         Update(DateTime.UtcNow);
         var guarded = _gpus.Count(g => g.PnpNode is not null);
+        var withRails = _gpus.Count(g => g.Rails is not null);
         _status = $"{_gpus.Count} 張 NVIDIA GPU，{controllable} 張可調整功耗上限"
+                  + (withRails > 0 ? $"，{withRails} 張可讀各供電輸入" : string.Empty)
                   + (guarded > 0 ? "，休眠中的 GPU 不喚醒" : string.Empty);
     }
 
-    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role, int priority, string? unit = null)
+    /// <summary>NVML 的 PCI 位址（例如 <c>00000000:04:00.0</c>）取出匯流排編號；格式不符時為 null。</summary>
+    internal static uint? PciBus(string busId)
     {
-        var sensor = new Sensor($"{device.Id}/{key}", name, kind, device, Name)
+        var parts = busId.Split(':');
+        return parts.Length >= 3 && uint.TryParse(parts[^2], System.Globalization.NumberStyles.HexNumber, null, out var bus) ? bus : null;
+    }
+
+    private void AddPowerRails(NvmlGpu gpu, IntPtr nvapiHandle)
+    {
+        GpuPowerRails? rails;
+        string reason;
+        try
+        {
+            rails = GpuPowerRails.TryCreate(nvapiHandle, out reason);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"[{Name}] {gpu.Device.Name} 讀取各供電輸入失敗", ex);
+            return;
+        }
+
+        if (rails is null)
+        {
+            _log.Info($"[{Name}] {gpu.Device.Name} 不顯示各供電輸入：{reason}");
+            return;
+        }
+
+        foreach (var reading in rails.Readings)
+        {
+            var key = $"nvapi/input-{reading.Rail.Channel}";
+            var name = reading.Rail.Name;
+            var power = Add(gpu.Device, key + "/power", Label(name, "功耗"), SensorKind.Power, SensorRole.None, 10, source: NvApiSource);
+            var current = reading.Rail.CurrentDomain is null ? null : Add(gpu.Device, key + "/current", Label(name, "電流"), SensorKind.Current, SensorRole.None, 10, source: NvApiSource);
+            var voltage = current is null ? null : Add(gpu.Device, key + "/voltage", Label(name, "電壓"), SensorKind.Voltage, SensorRole.None, 10, source: NvApiSource);
+            gpu.RailSensors.Add(new RailSensors(reading, power, current, voltage));
+        }
+
+        gpu.Rails = rails;
+        var names = string.Join("、", rails.Readings.Select(r => $"{r.Rail.Name} {r.Watts:0.0} W"));
+        _log.Info($"[{Name}] {gpu.Device.Name} 各供電輸入：{names}（NVAPI 未公開查詢，只供顯示）");
+    }
+
+    /// <summary>「8-pin #1」＋「功耗」→「8-pin #1 功耗」；「PCIe 插槽」＋「功耗」→「PCIe 插槽功耗」。</summary>
+    internal static string Label(string rail, string quantity) =>
+        rail.Length > 0 && char.IsAscii(rail[^1]) ? $"{rail} {quantity}" : rail + quantity;
+
+    /// <summary>各供電輸入感測器的來源名稱：資料來自 NVAPI，不是 NVML。</summary>
+    private const string NvApiSource = "NVIDIA NVAPI";
+
+    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role, int priority, string? unit = null, string? source = null)
+    {
+        var sensor = new Sensor($"{device.Id}/{key}", name, kind, device, source ?? Name)
         {
             Role = role,
             RolePriority = priority,
@@ -206,6 +266,17 @@ public sealed class NvmlProvider : IHardwareProvider
             gpu.MemoryFree?.SetValue(memory?.Free / Mebibyte, nowUtc);
             gpu.MemoryTotal?.SetValue(memory?.Total / Mebibyte, nowUtc);
             gpu.MemoryLoad?.SetValue(memory is { Total: > 0 } m ? 100.0 * m.Used / m.Total : null, nowUtc);
+        }
+
+        if (gpu.Rails is not null)
+        {
+            gpu.Rails.Read();
+            foreach (var s in gpu.RailSensors)
+            {
+                s.Power.SetValue(s.Reading.Watts, nowUtc);
+                s.Current?.SetValue(s.Reading.Amps, nowUtc);
+                s.Voltage?.SetValue(s.Reading.Volts, nowUtc);
+            }
         }
 
         if (gpu.Temperature is not null)
@@ -336,7 +407,14 @@ public sealed class NvmlProvider : IHardwareProvider
         public GpuWakeGuard Guard { get; } = new();
 
         public bool SleepLogged { get; set; }
+
+        /// <summary>各供電輸入的讀取器；這張卡不支援時為 null。</summary>
+        public GpuPowerRails? Rails { get; set; }
+
+        public List<RailSensors> RailSensors { get; } = new();
     }
+
+    internal sealed record RailSensors(PowerRailReading Reading, Sensor Power, Sensor? Current, Sensor? Voltage);
 }
 
 internal sealed class NvmlPowerLimitChannel : IPowerLimitChannel
