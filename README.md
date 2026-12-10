@@ -43,7 +43,7 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 | Dell BIOS DDV（ACPI-WMI，不需安裝驅動） | 風扇轉速（RPM） | —（DDV 只能讀取，風扇顯示為「僅監控」） |
 | Ryzen SMU（Ryzen AI 300 Strix Point，經 PawnIO） | STAPM／PPT Fast／PPT Slow 功耗上限 | CPU 功耗上限 15–75 W |
 | AMD 顯示驅動（ADL PMLog） | 內顯 GFX 溫度、ASIC 功耗、NPU 使用率與時脈、VCN 時脈 | — |
-| Windows 儲存裝置（唯讀 IOCTL） | SSD 溫度（NVMe 複合溫度、各感測器、警告／臨界門檻）、健康（剩餘壽命、備用空間、嚴重警告）、讀寫速度、使用率 | — |
+| Windows 儲存裝置（唯讀 IOCTL） | SSD 溫度（NVMe 複合溫度、各感測器、警告／臨界門檻）、健康（剩餘壽命、備用空間、嚴重警告）、讀寫速度、使用率；讀不到溫度的磁碟（含 USB 外接碟）也列出，只顯示使用率、讀寫速度與已用空間 | — |
 | Windows Energy Meter（RAPL） | CPU 封裝等功耗 | — |
 | ACPI 熱區（Windows「Thermal Zone Information」計數器） | 主機板韌體回報的熱區溫度 | — |
 | Windows 電源計畫 | 處理器效能提升模式 | CPU 加速策略（停用／高效率／標準／積極加速） |
@@ -342,6 +342,7 @@ tools/make-icon.ps1        產生程式圖示
 - 智慧控溫需要一段時間（數分鐘的穩定負載）才能學到可信的熱模型；在那之前使用先驗模型，介面會顯示「先驗模型」或「模型學習中」。
 - Minisforum AI X1 Pro 的 EC 控制只對主機板 F8BAC、BIOS 1.08 的已知配置開放。EC 沒有轉速計，風扇是否真的跟著改變只能用耳朵確認；副風扇表的選段溫度來源尚未確認（推測是 EC 0x05 的主機板溫度）。
 - Ryzen SMU 的功耗上限只開放到 75 W（更高沒有驗證過），只支援 PM table 0x5D0009（Strix Point）。
+- 磁碟只在 FanCenter 啟動時偵測；執行中插拔 USB 外接碟，要重新啟動 FanCenter 才會正確更新。
 
 ---
 

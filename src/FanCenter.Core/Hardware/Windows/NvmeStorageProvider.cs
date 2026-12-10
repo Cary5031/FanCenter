@@ -11,7 +11,7 @@ namespace FanCenter.Core.Hardware.Windows;
 /// <summary>
 /// 儲存裝置的溫度、健康與使用狀況，直接用 Windows 的唯讀 IOCTL 讀取：
 /// <list type="bullet">
-/// <item>溫度：NVMe 的 SMART／Health 記錄頁（複合溫度＋各感測器）；其他磁碟用 Windows 的溫度描述。</item>
+/// <item>溫度：NVMe 的 SMART／Health 記錄頁（複合溫度＋各感測器）；其他磁碟（含 USB 外接碟）用 Windows 的溫度描述。讀不到溫度的磁碟仍然列出，只有使用狀況。</item>
 /// <item>健康：剩餘壽命、可用備用空間、累計讀寫量、通電時數、不安全關機、媒體錯誤、嚴重警告。</item>
 /// <item>使用狀況：使用率（活動時間）、讀寫速度、已用空間。</item>
 /// </list>
@@ -84,13 +84,13 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
 
         if (_disks.Count == 0)
         {
-            _status = "找不到可讀取溫度的磁碟";
+            _status = DescribeDisks([]);
             return;
         }
 
         registry.MarkChanged();
         Update(DateTime.UtcNow);
-        _status = $"{_disks.Count} 個磁碟（{string.Join("、", _disks.Select(d => $"{d.Device.Name}{(d.IsNvme ? string.Empty : "，只有溫度")}"))}），唯讀查詢";
+        _status = DescribeDisks(_disks.Select(d => (d.Device.Name, d.IsNvme, d.Composite is not null)).ToList());
         if (_watchDisplay)
         {
             _display = new DisplayStateMonitor();
@@ -107,8 +107,7 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
 
         var bus = BitConverter.ToInt32(descriptor, 28);
         var isNvme = bus == 17;
-        // 1 SCSI、3 ATA、8 RAID、10 SAS、11 SATA、17 NVMe、18 SCM：內接磁碟。USB、虛擬磁碟、儲存空間不讀
-        if (bus is not (1 or 3 or 8 or 10 or 11 or 17 or 18))
+        if (!IsListedBus(bus))
         {
             return null;
         }
@@ -122,12 +121,10 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
             model = $"磁碟 {number}";
         }
 
+        // 溫度：NVMe 讀健康記錄頁，其他磁碟（含 USB 外接碟）試讀一次 Windows 的溫度描述。
+        // 都讀不到的磁碟仍然列出，只有使用狀況（使用率、讀寫速度、已用空間）
         var temperature = QueryProperty(handle, StorageDeviceTemperatureProperty, 1024);
         byte[]? health = isNvme ? ReadHealth(handle) : null;
-        if (health is null && temperature is null)
-        {
-            return null; // 讀不到溫度的磁碟不列出
-        }
 
         var slug = DeviceKeys.Slug(model);
         var ordinal = DeviceKeys.NextOrdinal(ordinals, slug);
@@ -135,7 +132,11 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
         device.Detail = $"{(isNvme ? "NVMe" : BusName(bus))} · 磁碟 {number}{(firmware.Length > 0 ? $" · 韌體 {firmware}" : string.Empty)}";
         var disk = new Disk(number, model, isNvme, device);
 
-        disk.Composite = Add(disk, "temp", isNvme ? "複合溫度 (Composite)" : "溫度", SensorKind.Temperature, SensorRole.StorageTemperature, 1);
+        if (health is not null || temperature is not null)
+        {
+            disk.Composite = Add(disk, "temp", isNvme ? "複合溫度 (Composite)" : "溫度", SensorKind.Temperature, SensorRole.StorageTemperature, 1);
+        }
+
         if (temperature is { Length: >= 24 })
         {
             var critical = BitConverter.ToInt16(temperature, 8);
@@ -249,6 +250,12 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
                 disk.LastPerf = perf;
             }
 
+            // 讀不到溫度的磁碟只有使用狀況：不再查溫度與健康記錄，也不累計讀取失敗
+            if (disk.Composite is null)
+            {
+                continue;
+            }
+
             // 溫度與健康：平常每 3 秒讀一次；螢幕關閉而且沒被控溫使用時每分鐘一次（讀取會喚醒省電中的 SSD），螢幕一亮就補讀
             var essential = disk.Device.Sensors.Any(x => x.UsedByControl);
             var interval = displayOff && !essential ? IdleHealthInterval : HealthInterval;
@@ -360,6 +367,18 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
         if ((bits & 0x10) != 0) parts.Add("揮發性記憶體備援失效");
         if ((bits & 0x20) != 0) parts.Add("持久記憶體區唯讀");
         return parts.Count > 0 ? string.Join("、", parts) : $"警告位元 0x{bits:X2}";
+    }
+
+    /// <summary>來源狀態：列出各磁碟。NVMe 以外只有溫度的標示「只有溫度」，讀不到溫度的標示「讀不到溫度」。</summary>
+    internal static string DescribeDisks(IReadOnlyList<(string Name, bool IsNvme, bool HasTemperature)> disks)
+    {
+        if (disks.Count == 0)
+        {
+            return "找不到磁碟";
+        }
+
+        var names = disks.Select(d => d.Name + (!d.HasTemperature ? "，讀不到溫度" : d.IsNvme ? string.Empty : "，只有溫度"));
+        return $"{disks.Count} 個磁碟（{string.Join("、", names)}），唯讀查詢";
     }
 
     // ───────────────────────────── IOCTL ─────────────────────────────
@@ -481,10 +500,17 @@ public sealed class NvmeStorageProvider : IHardwareProvider, IProviderAlerts
         return Encoding.ASCII.GetString(buffer, offset, end - offset).Trim();
     }
 
-    private static string BusName(int bus) => bus switch
+    /// <summary>
+    /// 要列出的匯流排（STORAGE_BUS_TYPE）：內接磁碟 1 SCSI、3 ATA、8 RAID、10 SAS、11 SATA、17 NVMe、18 SCM，
+    /// 以及 7 USB 外接磁碟。虛擬磁碟（14、15）、儲存空間（16）等不是實體磁碟，不列。
+    /// </summary>
+    internal static bool IsListedBus(int bus) => bus is 1 or 3 or 7 or 8 or 10 or 11 or 17 or 18;
+
+    internal static string BusName(int bus) => bus switch
     {
         1 => "SCSI",
         3 => "ATA",
+        7 => "USB",
         8 => "RAID",
         10 => "SAS",
         11 => "SATA",
