@@ -421,8 +421,7 @@ public sealed class NvmlProvider : IHardwareProvider, IProviderAlerts
         switch (e)
         {
             case BaselineLearned learned:
-                var estimates = string.Join("、", monitor.Rails.Select((r, i) => $"{r.Name} {learned.ResistanceMilliohms[i]:0.0} mΩ"));
-                _log.Info($"{prefix} 已學會接頭電阻基準（模型誤差 {learned.RmsMillivolts:0.0} mV；估計電阻 {estimates}，只供參考）");
+                _log.Info($"{prefix} 已學會接頭電阻基準（模型誤差 {learned.RmsMillivolts:0.0} mV），之後高負載時比對各路接頭的電阻變化");
                 SaveRails();
                 break;
             case BaselineRejected rejected:

@@ -18,8 +18,8 @@ internal enum RailHealth
 
 internal abstract record RailMonitorEvent;
 
-/// <summary>學會基準。<paramref name="ResistanceMilliohms"/> 是各路電阻的估計值，只供記錄參考（見 <see cref="RailResistanceMonitor"/>）。</summary>
-internal sealed record BaselineLearned(double RmsMillivolts, IReadOnlyList<double> ResistanceMilliohms) : RailMonitorEvent;
+/// <summary>學會基準。<paramref name="RmsMillivolts"/> 是模型誤差（每個獨立方程式的殘差 RMS）。</summary>
+internal sealed record BaselineLearned(double RmsMillivolts) : RailMonitorEvent;
 
 /// <summary>資料夠了，但模型誤差太大，不採用，繼續收集。</summary>
 internal sealed record BaselineRejected(double RmsMillivolts) : RailMonitorEvent;
@@ -74,8 +74,10 @@ internal sealed class RailMonitorState
 /// </para>
 /// <para>
 /// 學習：累積最小平方法的正規方程式，各路的低負載與高負載資料都夠了才解出基準，之後固定不變。
-/// 三路電流高度連動時，「各路電阻等比例增減」和「電源電壓變動」分不開；用很弱的先驗（每路約 8 ± 10 mΩ）固定這個方向，
-/// 它不影響學過的負載範圍內的預測，所以個別電阻的估計值只供參考，比對用的是預測的殘差。
+/// 各路電流高度連動時，「各路線材的壓降一起變大」和「電源電壓隨負載下降」幾乎分不開；很弱的先驗（每路約 8 ± 10 mΩ）
+/// 只在完全分不開時固定這個方向。它不影響學過的負載範圍內的預測，但個別電阻的估計值沒有實際意義：
+/// RTX 3090 FE 會把負載大致按固定比例分給三路（PCIe 插槽約 17–19%），實測解出 −1.6／−2.1／+1.3 mΩ。
+/// 所以只用預測的殘差比對，不顯示也不記錄個別電阻。
 /// </para>
 /// <para>
 /// 比對：每筆取樣用基準預測各路電壓，量到的比預測低多少就是多出來的壓降；減去平均時各路共同的部分已經消掉，
@@ -397,7 +399,7 @@ internal sealed class RailResistanceMonitor
         s.Theta = theta;
         s.RmsMillivolts = rms;
         s.LearnedUtc = nowUtc;
-        _events.Add(new BaselineLearned(rms, theta.Skip(_m).Select(r => r * 1000).ToList()));
+        _events.Add(new BaselineLearned(rms));
     }
 
     /// <summary>每一個獨立方程式的殘差 RMS（mV）：RSS = yᵀy − 2θᵀ(Xᵀy) + θᵀ(XᵀX)θ，每個取樣 M−1 個獨立方程式。</summary>
