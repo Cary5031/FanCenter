@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-10，對應 v1.3.0（`3fed04f`）
+- 最後更新：2026-12-10，對應 v1.4.0（`2f1a8b9`）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -39,7 +39,8 @@
   ```
 
 - 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
-- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個）。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個）。
+- **發佈前確認執行檔內含的 .NET 版本**：單一執行檔會內含「建置用的 SDK 所知道的最新 .NET 9 修補版」，SDK 太舊就會包進舊的執行環境。第二台測試機的 SDK 9.0.304 只知道 9.0.8，v1.4.0 是加上 `-p:RuntimeFrameworkVersion=9.0.23`（當時 NuGet 上最新的 9.0 修補版，和 v1.3.0 相同）重新發佈的。檢查方式：在執行檔裡搜尋 `runtimepack.Microsoft.NETCore.App.Runtime.win-x64/` 後面的版本。不要把版本寫死在發佈設定檔，否則以後會被釘在舊版。
 
 ---
 
@@ -61,6 +62,8 @@
 | `0d0a213` | | 儲存裝置：讀不到溫度的磁碟（SATA、USB 外接碟）也列出，只顯示使用狀況（細節見下） |
 | `3fed04f` | v1.3.0 | 版本 1.3.0：Dell DDV 風扇與列出所有磁碟的發布版 |
 | `2b61555` | | 感測器：NVIDIA 顯示卡各供電輸入（PCIe 插槽、8-pin）的功耗、電流與電壓，經 NVAPI 未公開查詢，只供顯示（細節見下） |
+| `2f1a8b9` | v1.4.0 | 版本 1.4.0：顯示卡各供電輸入的發布版 |
+| `3bfa774` | | README：更新過時的描述（儲存庫已公開、實機測試過的平台、各供電輸入、Dell 風扇、熱模型係數限制等） |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -204,6 +207,7 @@
 | 2026-12-10 | 同上：v1.3.0 Release 的單一執行檔 | ProductVersion `1.3.0+3fed04f`，試跑正常，設定頁顯示版本 1.3.0；GitHub 上附件的 digest 與本機的 SHA-256 相同 |
 | 2026-12-10 | 第二台測試機：NVAPI 唯讀探測（背景運算停止時，經使用者同意） | 電源拓撲只有 GPU／Board 兩項；PR #2594 的查詢可用（mode 0）；三路功耗加總和板卡總功耗完全相同（例如 19.43＋42.47＋43.93＝105.82 W），約 12.26 V；一次約 5 ms；沒有顯示驅動錯誤 |
 | 2026-12-10 | 同上：`2b61555` 的命令列與圖形介面 | 3090 下出現 PCIe 插槽 17.1 W／1.39 A／12.27 V、8-pin #1 35.4 W／2.89 A、8-pin #2 41.1 W／3.35 A，加總 93.6 W 和 NVML 一致；來源顯示「NVIDIA NVAPI」；4070 Laptop 不建立；跑 6 分鐘沒有警告與顯示驅動錯誤。只在閒置時驗證 |
+| 2026-12-10 | 同上：v1.4.0 Release 的單一執行檔（71.1 MB，內含 .NET 9.0.23） | ProductVersion `1.4.0+2f1a8b9`；截圖模式跑 25 秒：各供電輸入正常（PCIe 插槽 17.0 W、8-pin #1 35.3 W、8-pin #2 41.0 W），4 個風扇都取得控制、結束時交還，結束代碼 0，沒有警告；GitHub 上附件的 digest、從 `releases/latest` 重新下載的 SHA-256 都和本機相同 |
 
 ---
 
@@ -228,7 +232,8 @@
 
 - 硬體：筆電 EC 的 CPU／GPU 風扇（實驗性支援）、RTX 4070 Laptop（閒置時進入 D3 休眠，FanCenter 不會喚醒它）、經 Thunderbolt 外接的 RTX 3090 Founders Edition（`SUBSYS_147D10DE`；兩個風扇、可調功耗上限；卡上是 12-pin，原廠轉接線接兩個 8-pin）。
 - **執行位置**：直接執行工作目錄的 Debug 建置 `src\FanCenter.App\bin\x64\Debug\net9.0-windows\FanCenter.exe`，登入排程 `\FanCenter` 也指向這個檔案（`--minimized`）。執行中無法建置 Debug（檔案被鎖住），要先 `--exit`。
-- 目前跑的是 `865d508` 的程式碼，和 v1.2.1 只差版本號。建置時還沒 commit，所以 ProductVersion 顯示 `1.2.0+c9081d9`。
+- 目前跑的是 v1.4.0（工作目錄的 Debug 建置，ProductVersion `1.4.0+2f1a8b9`）。
+- 環境：.NET SDK 9.0.304（只知道 .NET 9.0.8，發佈單一執行檔時要指定 `RuntimeFrameworkVersion`，見〈2.〉）。
 - 設定：3090 兩個風扇是智慧模式、效能設定檔；筆電兩個風扇是智慧模式。都是使用者的選擇，不要改。
 - 2026-12-09 經使用者同意，從 `%APPDATA%\FanCenter\models.json` 刪掉 3090 熱點與核心共 4 筆模型（兩個風扇 × 兩個溫度），讓它們重新學習。備份是同一個資料夾的 `models.json.bak-20261209-232426`。
 
@@ -275,5 +280,5 @@
 - `EcProtocolTests` 用真實計時，曾經偶發失敗一次，重跑 9 次都沒有重現。
 - 第二台測試機的 RTX 4070 Laptop 從 2026-12-10 11:55 重新啟動 FanCenter 後一直醒著（D0、0% 負載），沒有再進入 D3；這比各供電輸入功能早，原因還沒查（可能有別的程式在用它）。
 - 各供電輸入只在 RTX 3090 FE 閒置時驗證過。6-pin、16-pin 的卡、較新的資料格式（mode 1）都沒有實機驗證，靠啟動時的加總檢查把關。
-- AI X1 Pro 上裝的還是 v1.2.0，可以照〈6.〉的更新步驟換成 v1.3.0（要先問使用者）。
-- GitHub 上的 `release-1.2.0`、`sensor-coverage`、`thermal-model-fix`、`release-1.2.1`、`dell-ddv-and-disks`、`release-1.3.0`、`gpu-power-rails` 分支都已併入 `main`，使用者要的話可以刪除。
+- AI X1 Pro 上裝的還是 v1.2.0，可以照〈6.〉的更新步驟換成 v1.4.0（要先問使用者）。
+- GitHub 上的 `release-1.2.0`、`sensor-coverage`、`thermal-model-fix`、`release-1.2.1`、`dell-ddv-and-disks`、`release-1.3.0`、`gpu-power-rails`、`release-1.4.0` 分支都已併入 `main`，使用者要的話可以刪除。
