@@ -75,6 +75,17 @@ public sealed class AppConfig
     /// <summary>使用者在啟動時選擇不安裝 PawnIO：之後不再詢問（仍可在設定頁安裝）。</summary>
     public bool PawnIoPromptDismissed { get; set; }
 
+    /// <summary>
+    /// 提供本機狀態 API：在 127.0.0.1 回應唯讀的 <c>GET /api/status</c>（感測器、風扇、功耗與警示），
+    /// 給狀態網頁（FanCenter.Web）等程式讀取。不接受其他電腦的連線，也不能修改任何設定。
+    /// </summary>
+    public bool StatusApiEnabled { get; set; }
+
+    /// <summary>本機狀態 API 的連接埠。</summary>
+    public int StatusApiPort { get; set; } = DefaultStatusApiPort;
+
+    public const int DefaultStatusApiPort = 8765;
+
     /// <summary>停止輪詢的裝置 Id（例如筆電獨顯，避免把它喚醒）。</summary>
     public List<string> DisabledDevices { get; set; } = new();
 

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Reflection;
 using System.Windows.Threading;
 using FanCenter.Core.Config;
 using FanCenter.Core.Control;
@@ -46,6 +47,7 @@ public sealed class AppHost : IDisposable
         Engine.ConfigChanged += OnEngineConfigChanged;
         Engine.LayoutChanged += layout => _dispatcher.BeginInvoke(() => LayoutChanged?.Invoke(layout));
         _saveTimer = new Timer(_ => FlushSave(), null, Timeout.Infinite, Timeout.Infinite);
+        StatusApi = new StatusApi(Engine, Log, new StatusAppInfo(AppVersion, StartedUtc(), Simulated));
 
         if (Simulated && firstRun)
         {
@@ -70,13 +72,39 @@ public sealed class AppHost : IDisposable
 
     public HistoryBuffer History { get; } = new();
 
+    /// <summary>本機狀態 API（設定開啟時才提供）。</summary>
+    public StatusApi StatusApi { get; }
+
+    /// <summary>完整版本字串（含建置的 commit），例如 <c>1.5.0+41d9c1a…</c>。</summary>
+    public static string AppVersion { get; } =
+        typeof(AppHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        ?? typeof(AppHost).Assembly.GetName().Version?.ToString(3)
+        ?? "?";
+
     /// <summary>引擎採用新設定（UI 執行緒）。第二個參數：是否需要重新載入編輯中的畫面。</summary>
     public event Action<AppConfig, bool>? ConfigApplied;
 
     /// <summary>硬體結構改變（UI 執行緒）。</summary>
     public event Action<HardwareLayout>? LayoutChanged;
 
-    public void Start() => Engine.Start();
+    public void Start()
+    {
+        Engine.Start();
+        ApplyStatusApi();
+    }
+
+    private static DateTime StartedUtc()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.StartTime.ToUniversalTime();
+    }
+
+    /// <summary>
+    /// 不在引擎或 UI 執行緒開關連接埠。執行時才讀引擎最新發佈的設定：連續快速切換時，
+    /// 排隊的工作即使順序顛倒，最後一個執行的也會套用最新狀態。
+    /// </summary>
+    private void ApplyStatusApi() =>
+        ThreadPool.QueueUserWorkItem(_ => StatusApi.Refresh());
 
     /// <summary>
     /// 在引擎執行緒修改設定。<paramref name="reload"/>＝true 代表這是整批變更（例如切換設定檔），
@@ -101,6 +129,7 @@ public sealed class AppHost : IDisposable
         }
 
         _saveTimer.Change(800, Timeout.Infinite);
+        ApplyStatusApi();
         _dispatcher.BeginInvoke(() => ConfigApplied?.Invoke(copy, reload));
     }
 
@@ -136,6 +165,7 @@ public sealed class AppHost : IDisposable
         }
 
         _disposed = true;
+        StatusApi.Dispose();
         try
         {
             // 停止引擎：交還風扇、還原功耗設定、儲存學習資料

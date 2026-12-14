@@ -51,6 +51,15 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     private bool _startMinimized;
 
     [ObservableProperty]
+    private bool _statusApiEnabled;
+
+    [ObservableProperty]
+    private int _statusApiPort = AppConfig.DefaultStatusApiPort;
+
+    [ObservableProperty]
+    private string _statusApiState = string.Empty;
+
+    [ObservableProperty]
     private bool _autostart;
 
     [ObservableProperty]
@@ -173,6 +182,14 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     partial void OnMinimizeToTrayChanged(bool value) => Edit(c => c.MinimizeToTray = value);
 
     partial void OnStartMinimizedChanged(bool value) => Edit(c => c.StartMinimized = value);
+
+    partial void OnStatusApiEnabledChanged(bool value) => Edit(c => c.StatusApiEnabled = value);
+
+    partial void OnStatusApiPortChanged(int value) => OnPropertyChanged(nameof(StatusApiHint));
+
+    public string StatusApiHint =>
+        $"在 http://127.0.0.1:{StatusApiPort}/api/status 提供唯讀的感測器、風扇、功耗與警示資料，給狀態網頁（FanCenter.Web）使用。"
+        + "只接受這台電腦本身的連線，不能修改任何設定；要從外部查看，請透過狀態網頁（有登入驗證）。連接埠可在 config.json 的 StatusApiPort 修改。";
 
     partial void OnAutostartChanged(bool value)
     {
@@ -324,6 +341,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
             EnableRyzenSmuControl = config.EnableRyzenSmuControl;
             MinimizeToTray = config.MinimizeToTray;
             StartMinimized = config.StartMinimized;
+            StatusApiEnabled = config.StatusApiEnabled;
+            StatusApiPort = config.StatusApiPort;
         }
         finally
         {
@@ -335,6 +354,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     {
         var count = _host.Models.Count;
         ModelText = count == 0 ? "尚未學習任何熱模型" : $"已保存 {count} 個熱模型";
+        StatusApiState = _host.StatusApi.StateText;
         if (ShowRailMonitor)
         {
             RailMonitorStatus = string.Join("\n", _railBaselines.Select(r => RailStatusText(r.Gpu, snapshot.Value(r.SensorId))));

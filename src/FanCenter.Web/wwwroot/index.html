@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>FanCenter 狀態</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login-card" autocomplete="on">
+      <h1><img src="favicon.svg" alt="" width="28" height="28"> FanCenter 狀態</h1>
+      <p class="muted">請輸入存取金鑰。登入後這個瀏覽器 30 天內不必再輸入。</p>
+      <input type="text" name="username" value="fancenter" autocomplete="username" hidden>
+      <label for="key">存取金鑰</label>
+      <input id="key" name="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="characters" required>
+      <button type="submit" id="login-button">登入</button>
+      <p id="login-error" class="form-error" role="alert"></p>
+    </form>
+  </main>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="brand">
+        <img src="favicon.svg" alt="" width="26" height="26">
+        <div>
+          <h1 id="title">FanCenter</h1>
+          <p id="subtitle" class="muted"></p>
+        </div>
+      </div>
+      <div class="top-right">
+        <span id="host-state" class="state" role="status"></span>
+        <button id="logout" class="ghost" type="button">登出</button>
+      </div>
+    </header>
+
+    <p id="meta" class="meta muted"></p>
+    <section id="banner" class="banner" hidden role="alert"></section>
+    <section id="alerts" class="alerts" hidden aria-label="警示"></section>
+
+    <section id="tiles" class="tiles" aria-label="重點數值"></section>
+
+    <section class="panel">
+      <h2>風扇</h2>
+      <div id="fans" class="cards"></div>
+    </section>
+
+    <section class="panel" id="power-panel">
+      <h2>功耗</h2>
+      <div id="power" class="cards"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>趨勢</h2>
+        <div class="segmented" role="group" aria-label="時間範圍" id="ranges">
+          <button type="button" data-seconds="600">10 分鐘</button>
+          <button type="button" data-seconds="1800">30 分鐘</button>
+          <button type="button" data-seconds="21600">6 小時</button>
+          <button type="button" data-seconds="86400">24 小時</button>
+        </div>
+      </div>
+      <p id="chart-note" class="muted small"></p>
+      <div id="charts" class="charts"></div>
+    </section>
+
+    <section class="panel" id="voltage-panel">
+      <h2>電壓・電流</h2>
+      <div id="voltages"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>全部感測器</h2>
+        <input id="filter" type="search" placeholder="搜尋名稱、裝置…" aria-label="搜尋感測器">
+      </div>
+      <div id="sensors"></div>
+    </section>
+
+    <footer id="footer" class="muted small"></footer>
+  </div>
+</body>
+</html>

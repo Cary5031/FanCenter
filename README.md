@@ -22,6 +22,8 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 
 執行檔沒有程式碼簽章，第一次執行時 Windows SmartScreen 可能顯示「Windows 已保護您的電腦」，按「其他資訊」→「仍要執行」即可。
 
+要從外部查看主機狀態的話，Releases 另外附有狀態網頁服務 `FanCenter.Web-<版本>.zip`，見〈[狀態網頁](#狀態網頁從外部查看主機狀態)〉。
+
 ---
 
 ## 功能
@@ -34,6 +36,7 @@ Windows 風扇與功耗管理程式：偵測主機、CPU、GPU 與筆電 EC 風�
 | 安全 | 預設唯讀、當機還原記錄、硬體極限強制全速、記憶體過熱保護、感測器失效交還硬體、連續錯誤進入安全模式、單一控制者鎖；**顯示卡供電接頭監測**（某一路 8-pin 電阻變大時警示並跳出系統匣通知） |
 | 省電 | 休眠中的 GPU 不喚醒（GPU 喚醒保護）、慢速元件自動降頻讀取 |
 | 介面 | WPF 科幻 HUD 風格：弧形儀表、預測標記、即時趨勢圖、系統匣常駐 |
+| 遠端查看 | 唯讀的**狀態網頁**（Windows 服務，金鑰登入），可透過 Cloudflare Tunnel 從外部查看溫度、風扇、功耗與 24 小時趨勢（見[狀態網頁](#狀態網頁從外部查看主機狀態)） |
 
 ### 支援的硬體來源
 
@@ -329,6 +332,94 @@ FanCenter.exe --simulate --timescale 20 --sim-offset 300 --screenshot D:\shots -
 
 ---
 
+## 狀態網頁（從外部查看主機狀態）
+
+FanCenter 可以把目前狀態交給另一個唯讀的網頁服務 `FanCenter.Web`，再搭配 Cloudflare Tunnel 等反向代理，就能從外面用瀏覽器查看溫度、風扇、功耗與電壓。網頁只能看，不能改任何設定，也碰不到硬體。
+
+```text
+瀏覽器 ─HTTPS→ Cloudflare ─Tunnel→ cloudflared ─→ 127.0.0.1:8766  FanCenter.Web（Windows 服務，LocalService 身分）
+                                                       │ 每 2 秒讀一次
+                                                       ▼
+                                              127.0.0.1:8765  FanCenter 本機狀態 API（唯讀）
+```
+
+### 1. 開啟 FanCenter 的本機狀態 API
+
+設定頁 →「一般」→「提供本機狀態 API（給狀態網頁使用）」，預設關閉。開啟後 FanCenter 在 `http://127.0.0.1:8765/api/status` 以 JSON 提供目前狀態：只綁定本機、只接受 GET／HEAD，Host 標頭不是 `127.0.0.1` 或 `localhost` 一律拒絕（421）。連接埠可以改 `config.json` 的 `StatusApiPort`。
+
+### 2. 安裝網頁服務
+
+需要 [.NET 9 ASP.NET Core Runtime](https://dotnet.microsoft.com/download/dotnet/9.0)（x64）。
+
+**用預先編譯的檔案**：從 [Releases](https://github.com/Cary5031/FanCenter/releases/latest) 下載 `FanCenter.Web-<版本>.zip`，解壓縮後在那個資料夾以系統管理員身分執行：
+
+```powershell
+Get-ChildItem -Recurse | Unblock-File     # 解除「從網際網路下載」的標記
+powershell -ExecutionPolicy Bypass -File .\install-web.ps1    # 可加 -Port 8766；Windows PowerShell 5.1 或 pwsh 都可以
+```
+
+**從原始碼**：以系統管理員身分執行：
+
+```powershell
+dotnet publish src\FanCenter.Web -c Release -o publish\web
+pwsh -File tools\install-web.ps1
+```
+
+安裝腳本會：
+
+1. 把程式複製到 `C:\Program Files\FanCenter\Web\`。
+2. 建立服務 `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：以 `NT AUTHORITY\LocalService` 執行、延遲自動啟動、當掉後自動重新啟動。
+3. 建立 `%ProgramData%\FanCenter\Web\` 並關閉繼承的權限：只有 SYSTEM、Administrators、這個服務（`NT SERVICE\FanCenterWeb`）與執行安裝的使用者（唯讀）能讀。
+4. 註冊事件記錄來源 `FanCenterWeb`（事件檢視器 → Windows 記錄 → 應用程式）。
+5. 啟動服務並檢查 `/healthz`。
+
+再次執行就是更新（保留金鑰與歷史資料）。移除：`tools\install-web.ps1 -Uninstall`，加 `-RemoveData` 會連金鑰與歷史資料一起刪除。
+
+**存取金鑰**在第一次啟動時自動產生（25 個字元，例如 `7KQ2M-9XAZT-…`），存在 `%ProgramData%\FanCenter\Web\access-key.txt`。複製到剪貼簿：
+
+```powershell
+Get-Content "$env:ProgramData\FanCenter\Web\access-key.txt" | Set-Clipboard
+```
+
+輸入時不分大小寫，連字號與空白可省略。要換金鑰：刪除這個檔案後重新啟動服務，所有已登入的瀏覽器會同時失效。
+
+### 3. 用 Cloudflare Tunnel 對外
+
+在 Cloudflare 儀表板 →「Networking」→「Tunnels」→ 選擇通道 →「Add route」→「Published application」：子網域與網域自選，Service URL 填 `http://127.0.0.1:8766`，DNS 記錄會自動建立。（舊版介面在 Zero Trust →「Networks」→「Tunnels」→「Public Hostname」。）如果 cloudflared 用本機設定檔，就在 `ingress` 的萬用規則之前加上：
+
+```yaml
+- hostname: status.example.com
+  service: http://127.0.0.1:8766
+```
+
+網頁本身已經要求金鑰登入；想再多一層，可以在 Cloudflare Access 為這個網址加上 email 驗證。
+
+### 網頁內容
+
+- **總覽**：CPU／GPU 溫度、CPU 功耗與上限、記憶體模組與 SSD 最高溫、系統記憶體、主機板溫度。
+- **風扇**：模式、轉速（%、RPM）、需求，以及各溫度條件的目前／預測／目標溫度與主導的條件。
+- **功耗**：CPU 功耗上限、實際功耗、加速策略。
+- **趨勢圖**：10 分鐘、30 分鐘、6 小時、24 小時；滑過或用方向鍵查看各時間點，每張圖都能切換成表格。
+- **電壓・電流**、**所有感測器**（可搜尋）。
+- 深色／淺色跟隨系統設定，手機也能看。
+
+### 安全設計
+
+- 只綁定 `127.0.0.1`，外部只能經由反向代理連入。
+- 經由反向代理以 `http://` 連入時一律 308 轉到 `https://`（依 `X-Forwarded-Proto` 或 Cloudflare 的 `CF-Visitor` 判斷），金鑰不會以明文傳送；`https` 回應加上 HSTS。不必為此開啟整個網域的「Always Use HTTPS」。
+- 登入後取得簽章 Cookie（HttpOnly、Secure、SameSite=Lax，預設 30 天）；程式可改用 `Authorization: Bearer 金鑰`。
+- 同一來源 15 分鐘內登入失敗 10 次就暫時拒絕（經由本機反向代理時，以 `CF-Connecting-IP`／`X-Forwarded-For` 判斷來源）。
+- `GET /healthz` 不需登入，只回答服務與 FanCenter 的狀態（`ok`、`starting`、`stalled`、`unreachable`、`waiting`），不含任何數值，適合給外部監看服務使用。
+- 回應帶有 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`，API 回應不快取。
+
+### 歷史資料與設定
+
+最近 30 分鐘保留每一筆讀數，24 小時內保留每分鐘的平均／最低／最高。重要的序列（有溫度角色的感測器、電壓、風扇、功耗）每 30 分鐘與服務停止時存到 `history.json.gz`，重新啟動後接續。
+
+設定在安裝資料夾的 `appsettings.json`（`Web` 區段）：`Port`（8766）、`FanCenterUrl`（`http://127.0.0.1:8765/api/status`）、`PollSeconds`（2）、`SessionDays`（30）、`Title`（空白時用電腦名稱）。也可以用命令列參數覆寫，例如 `--Web:Port=8766`；更新時 `appsettings.json` 會被覆蓋。
+
+---
+
 ## 資料位置
 
 `%APPDATA%\FanCenter\`
@@ -340,6 +431,15 @@ FanCenter.exe --simulate --timescale 20 --sim-offset 300 --screenshot D:\shots -
 | `recovery.json` | 還原記錄（控制硬體期間記下原始狀態，正常結束後清除） |
 | `power-rails.json` | 顯示卡供電接頭的電阻基準（學習中的累積量與學到的基準；以 GPU UUID 的雜湊值區分各張卡，可在設定頁重設） |
 | `logs\fancenter-yyyyMMdd.log` | 事件記錄 |
+
+狀態網頁（`FanCenter.Web` 服務）的資料在 `%ProgramData%\FanCenter\Web\`：
+
+| 檔案 | 內容 |
+|---|---|
+| `access-key.txt` | 存取金鑰（刪除後重新啟動服務會產生新的） |
+| `history.json.gz` | 24 小時內的歷史資料 |
+
+服務的記錄寫在 Windows 事件記錄（應用程式，來源 `FanCenterWeb`）。
 
 ---
 
@@ -355,8 +455,10 @@ src/
     Config/ Model/ Diagnostics/
   FanCenter.App/           WPF 圖形介面（Views、ViewModels、自繪控制項、HUD 主題）
   FanCenter.Cli/           命令列工具 fancenter.exe
+  FanCenter.Web/           狀態網頁（ASP.NET Core、Windows 服務；wwwroot 是純 HTML／CSS／JS，不需建置工具）
 tests/FanCenter.Tests/     單元與閉迴路模擬測試（xUnit）
 tools/make-icon.ps1        產生程式圖示
+tools/install-web.ps1      安裝／更新／移除狀態網頁服務
 sdd/archive/               各項修改的提案與驗收條件
 AI-HANDOFF.md              交接文件：開發規則、設計決策、硬體知識與實機驗證紀錄
 ```

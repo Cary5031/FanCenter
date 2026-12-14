@@ -39,7 +39,11 @@
                         <CheckBox Content="啟動時直接縮到系統匣" IsChecked="{Binding StartMinimized}" />
                         <TextBlock Style="{StaticResource Hint}" Text="不顯示主視窗，只在背景控制風扇。" />
                         <CheckBox Content="關閉視窗時縮到系統匣" IsChecked="{Binding MinimizeToTray}" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,0" Text="關閉視窗後控制持續運作；要完全結束請用系統匣選單或下方的「結束 FanCenter」。" />
+                        <TextBlock Style="{StaticResource Hint}" Text="關閉視窗後控制持續運作；要完全結束請用系統匣選單或下方的「結束 FanCenter」。" />
+                        <CheckBox Content="提供本機狀態 API（給狀態網頁使用）" IsChecked="{Binding StatusApiEnabled}" />
+                        <TextBlock Style="{StaticResource Hint}" Text="{Binding StatusApiHint}" Margin="46,3,0,4" />
+                        <TextBlock Text="{Binding StatusApiState}" Style="{StaticResource Hint}" Foreground="{StaticResource CyanBrush}" Margin="46,0,0,0"
+                                   Visibility="{Binding StatusApiEnabled, Converter={StaticResource Visible}}" />
                     </StackPanel>
                 </c:HudPanel>
 
