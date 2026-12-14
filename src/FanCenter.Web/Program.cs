@@ -74,6 +74,30 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseResponseCompression();
+
+// 首頁的 app.js／app.css 帶內容雜湊，更新後瀏覽器一定拿到新版（見 IndexPage）
+var indexHtml = IndexPage.Load(app.Environment.WebRootPath);
+if (indexHtml is not null)
+{
+    app.Use(async (context, next) =>
+    {
+        var request = context.Request;
+        if ((request.Path.Value is "/" or "/index.html") && (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)))
+        {
+            context.Response.ContentType = "text/html; charset=utf-8";
+            context.Response.Headers.CacheControl = "no-cache";
+            if (HttpMethods.IsGet(request.Method))
+            {
+                await context.Response.Body.WriteAsync(indexHtml);
+            }
+
+            return;
+        }
+
+        await next();
+    });
+}
+
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
