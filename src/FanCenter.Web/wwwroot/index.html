@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#05080f">
   <title>FanCenter 狀態</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="app.css">
@@ -12,76 +13,138 @@
 </head>
 <body>
   <main id="login" class="login" hidden>
-    <form id="login-form" class="login-card" autocomplete="on">
-      <h1><img src="favicon.svg" alt="" width="28" height="28"> FanCenter 狀態</h1>
+    <form id="login-form" class="login-card hud t-cyan" autocomplete="on">
+      <div class="login-brand">
+        <img src="favicon.svg" alt="" width="34" height="34">
+        <div>
+          <div class="kicker">FANCENTER <span class="slash">//</span> REMOTE</div>
+          <h1>FanCenter 狀態</h1>
+        </div>
+      </div>
       <p class="muted">請輸入存取金鑰。登入後這個瀏覽器 30 天內不必再輸入。</p>
       <input type="text" name="username" value="fancenter" autocomplete="username" hidden>
       <label for="key">存取金鑰</label>
       <input id="key" name="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="characters" required>
-      <button type="submit" id="login-button">登入</button>
+      <button type="submit" id="login-button" class="primary">登入</button>
       <p id="login-error" class="form-error" role="alert"></p>
     </form>
   </main>
 
   <div id="app" hidden>
-    <header class="top">
+    <header class="titlebar">
       <div class="brand">
-        <img src="favicon.svg" alt="" width="26" height="26">
-        <div>
-          <h1 id="title">FanCenter</h1>
-          <p id="subtitle" class="muted"></p>
-        </div>
+        <img src="favicon.svg" alt="" width="24" height="24">
+        <span class="name">FANCENTER</span><span class="sep" aria-hidden="true">//</span><span class="tag">智慧散熱中樞</span>
       </div>
-      <div class="top-right">
-        <span id="host-state" class="state" role="status"></span>
+      <div class="titlebar-right">
+        <span id="sim-chip" class="chip c-violet" hidden>模擬硬體</span>
+        <span id="smart-chip" class="chip smart-chip" hidden></span>
+        <span id="host-state" class="chip state" role="status"></span>
         <button id="logout" class="ghost" type="button">登出</button>
       </div>
     </header>
 
-    <p id="meta" class="meta muted"></p>
-    <section id="banner" class="banner" hidden role="alert"></section>
-    <section id="alerts" class="alerts" hidden aria-label="警示"></section>
-
-    <section id="tiles" class="tiles" aria-label="重點數值"></section>
-
-    <section class="panel">
-      <h2>風扇</h2>
-      <div id="fans" class="cards"></div>
-    </section>
-
-    <section class="panel" id="power-panel">
-      <h2>功耗</h2>
-      <div id="power" class="cards"></div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <h2>趨勢</h2>
-        <div class="segmented" role="group" aria-label="時間範圍" id="ranges">
-          <button type="button" data-seconds="600">10 分鐘</button>
-          <button type="button" data-seconds="1800">30 分鐘</button>
-          <button type="button" data-seconds="21600">6 小時</button>
-          <button type="button" data-seconds="86400">24 小時</button>
+    <div class="page">
+      <div class="page-head">
+        <div>
+          <div class="kicker">SYS <span class="slash">//</span> OVERVIEW · 系統總覽</div>
+          <h1><span id="title">FanCenter</span><span id="subtitle" class="subtitle"></span></h1>
+          <p id="meta" class="meta"></p>
+        </div>
+        <div class="clock-box">
+          <div id="clock" class="clock" aria-hidden="true"></div>
+          <div id="clock-note" class="meta"></div>
         </div>
       </div>
-      <p id="chart-note" class="muted small"></p>
-      <div id="charts" class="charts"></div>
-    </section>
 
-    <section class="panel" id="voltage-panel">
-      <h2>電壓・電流</h2>
-      <div id="voltages"></div>
-    </section>
+      <section id="banner" class="banner" hidden role="alert"></section>
 
-    <section class="panel">
-      <div class="panel-head">
-        <h2>全部感測器</h2>
-        <input id="filter" type="search" placeholder="搜尋名稱、裝置…" aria-label="搜尋感測器">
+      <div class="layout">
+        <div class="col">
+          <div id="gpu-host" class="host"></div>
+          <div id="duo" class="duo">
+            <div id="cpu-host" class="host"></div>
+            <section id="fan-panel" class="hud t-cyan" hidden>
+              <div class="hud-head"><span class="bar"></span><h2>風扇</h2><span id="fan-code" class="code"></span></div>
+              <div id="fan-grid" class="fan-grid"></div>
+              <details id="fan-more" class="more" hidden>
+                <summary>溫度條件明細</summary>
+                <div id="fan-details"></div>
+              </details>
+            </section>
+          </div>
+          <div id="mem-host" class="host"></div>
+
+          <section id="trend-panel" class="hud t-cyan">
+            <div class="hud-head">
+              <span class="bar"></span><h2>趨勢</h2><span class="code">TELEMETRY</span>
+              <div class="right">
+                <div class="segmented" role="group" aria-label="時間範圍" id="ranges">
+                  <button type="button" data-seconds="600">10 分</button>
+                  <button type="button" data-seconds="1800">30 分</button>
+                  <button type="button" data-seconds="21600">6 時</button>
+                  <button type="button" data-seconds="86400">24 時</button>
+                </div>
+              </div>
+            </div>
+            <p id="chart-note" class="chart-note"></p>
+            <div id="charts" class="charts"></div>
+          </section>
+        </div>
+
+        <div class="col">
+          <section id="smart-panel" class="hud t-teal">
+            <div class="hud-head"><span class="bar"></span><h2>智慧控溫</h2><span class="code">AI · THERMAL</span></div>
+            <div class="smart-status">
+              <div id="smart-icon" class="smart-icon" aria-hidden="true"><i></i></div>
+              <div>
+                <div id="smart-head" class="smart-head">—</div>
+                <div id="smart-detail" class="smart-detail"></div>
+              </div>
+            </div>
+            <div class="rule"></div>
+            <div class="section-title">聲學設定檔</div>
+            <div id="profiles" class="segments" role="list" aria-label="聲學設定檔（目前使用中的會亮起）">
+              <span role="listitem" data-p="Quiet">靜音</span><span role="listitem" data-p="Balanced">平衡</span><span role="listitem" data-p="Performance">效能</span>
+            </div>
+            <div id="smart-power" hidden>
+              <div class="toggle-row"><span id="smart-power-toggle" class="toggle" aria-hidden="true"></span><span id="smart-power-text">智慧功耗調節</span></div>
+              <p class="hint">風扇已達上限、溫度仍高於目標時，自動調降功耗上限，溫度回落後恢復。</p>
+            </div>
+            <div class="rule"></div>
+            <div class="section-title">即時決策・主導溫度</div>
+            <div id="decisions" class="rows"></div>
+          </section>
+
+          <section id="alerts-panel" class="hud t-amber">
+            <div class="hud-head"><span class="bar"></span><h2>警示</h2><span class="code">ALERTS</span></div>
+            <div id="alerts" class="rows"></div>
+          </section>
+
+          <section id="power-panel" class="hud t-amber" hidden>
+            <div class="hud-head"><span class="bar"></span><h2>功耗</h2><span class="code">POWER</span></div>
+            <div id="power"></div>
+          </section>
+        </div>
       </div>
-      <div id="sensors"></div>
-    </section>
 
-    <footer id="footer" class="muted small"></footer>
+      <div class="below">
+        <section id="voltage-panel" class="hud t-cyan" hidden>
+          <div class="hud-head"><span class="bar"></span><h2>電壓・電流</h2><span class="code">VOLT · AMP</span></div>
+          <div id="voltages"></div>
+        </section>
+
+        <section class="hud t-cyan">
+          <div class="hud-head">
+            <span class="bar"></span><h2>全部感測器</h2><span class="code">SENSORS</span>
+            <div class="right"><input id="filter" class="filter" type="search" placeholder="搜尋名稱、裝置…" aria-label="搜尋感測器"></div>
+          </div>
+          <div id="sensors"></div>
+        </section>
+      </div>
+
+      <footer id="footer"></footer>
+    </div>
   </div>
 </body>
 </html>
