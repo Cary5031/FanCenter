@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-10，對應 v1.5.0（`41d9c1a`）；`main` 另有記錄訊息的小修改（`8ef28fd`）
+- 最後更新：2026-12-14，對應 v1.5.0（`41d9c1a`）；`main` 另有記錄訊息的小修改（`8ef28fd`）；`status-web` 分支有還沒 commit 的狀態網頁（見〈3.〉）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -28,7 +28,7 @@
 
 ## 2. 專案概況
 
-- Windows 風扇與功耗智慧控制：WPF 圖形介面（`FanCenter.App`）、核心程式庫（`FanCenter.Core`）、命令列工具（`FanCenter.Cli`）、xUnit 測試。.NET 9、x64。
+- Windows 風扇與功耗智慧控制：WPF 圖形介面（`FanCenter.App`）、核心程式庫（`FanCenter.Core`）、命令列工具（`FanCenter.Cli`）、狀態網頁服務（`FanCenter.Web`，v1.6.0 起）、xUnit 測試。.NET 9、x64。
 - 儲存庫：<https://github.com/Cary5031/FanCenter>，2026-12-09 起公開，MIT 授權（第三方元件見 README〈授權〉）。
 - 建置與測試：
 
@@ -36,10 +36,13 @@
   dotnet build FanCenter.sln -c Release
   dotnet test FanCenter.sln -c Release
   dotnet publish src\FanCenter.App\FanCenter.App.csproj -c Release -p:PublishProfile=SingleFile   # → publish\win-x64\FanCenter.exe
+  dotnet publish src\FanCenter.Web -c Release -o publish\web                                       # 狀態網頁（相依 ASP.NET Core Runtime）
   ```
 
+- Release 的附件（v1.6.0 起）：`FanCenter.exe`，以及 `FanCenter.Web-<版本>.zip`（`publish\web` 的內容加上 `tools\install-web.ps1`，放在 zip 的根目錄；安裝腳本發現旁邊有 `FanCenter.Web.exe` 就直接用它所在的資料夾）。
+
 - 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
-- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個）。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個）。
 - **發佈前確認執行檔內含的 .NET 版本**：單一執行檔會內含「建置用的 SDK 所知道的最新 .NET 9 修補版」，SDK 太舊就會包進舊的執行環境。第二台測試機的 SDK 9.0.304 只知道 9.0.8，v1.4.0 是加上 `-p:RuntimeFrameworkVersion=9.0.23`（當時 NuGet 上最新的 9.0 修補版，和 v1.3.0 相同）重新發佈的。檢查方式：在執行檔裡搜尋 `runtimepack.Microsoft.NETCore.App.Runtime.win-x64/` 後面的版本。不要把版本寫死在發佈設定檔，否則以後會被釘在舊版。
 
 ---
@@ -67,6 +70,7 @@
 | `9f01e45` | | 顯示卡供電接頭監測：某一路 8-pin 的線材與接頭電阻變大時警示並跳出系統匣通知（細節見下） |
 | `41d9c1a` | v1.5.0 | 版本 1.5.0：顯示卡供電接頭監測的發布版 |
 | `8ef28fd` | | 接頭電阻監測：學會基準的記錄不再列出估計電阻（實測是負值，容易被誤會；細節見下） |
+| （未 commit） | | `status-web` 分支：FanCenter 的本機狀態 API、狀態網頁 `FanCenter.Web`（Windows 服務）與安裝腳本，給 Cloudflare Tunnel 對外（細節見下） |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -154,6 +158,18 @@
   - 負載時三路電壓一起從約 12.27 V 降到約 12.1 V（電源端的共同壓降，減去平均後消掉）。
 - 測試：`RailResistanceMonitorTests`（模擬的電源與線材，含兩個 8-pin 並聯時分流跟著電阻改變）。
 
+### 狀態網頁（`status-web` 分支，尚未 commit）的內容與脈絡
+
+使用者想從外部網站查看主機目前的狀態（2026-12-14）。用法寫在 README〈狀態網頁〉，這裡記錄設計決策：
+
+- **拆成兩個行程。** FanCenter 以最高權限執行、直接碰 EC／SMU，不適合直接面對網際網路。所以 FanCenter 只多一個唯讀的本機 API（`StatusApi`），對外的登入、歷史與網頁都在另一個低權限的 Windows 服務 `FanCenter.Web`（LocalService、服務 SID `NT SERVICE\FanCenterWeb`）。網頁服務被攻破也碰不到硬體，FanCenter 也不必載入 ASP.NET Core。
+- **本機 API**（`src/FanCenter.App/Infrastructure/StatusApi.cs`）：`HttpListener` 綁 `http://127.0.0.1:<port>/`，設定 `StatusApiEnabled`（預設關閉）、`StatusApiPort`（8765）。只接受 GET／HEAD。**http.sys 不會替明確 IP 的前置詞檢查 Host 標頭**（實測 `Host: evil.example:8765` 一樣回 200），所以程式自己檢查，不是 `127.0.0.1:<port>`／`localhost:<port>` 就回 421，用來擋 DNS rebinding。JSON 以快照、版面、設定三個物件的參考相等做快取，每個 tick 最多序列化一次。設定變更在執行緒集區呼叫 `Refresh()`，在鎖裡讀最新的 `Engine.Config`，順序不會亂。
+- **狀態格式**（`src/FanCenter.Core/Engine/StatusReport.cs`）：`schema: 1`，camelCase、列舉用名稱；NaN／無限大轉成 null；第一個 tick 之前數值都是 null。之後改格式要遞增 `CurrentSchema`，網頁端看 `schema` 判斷。
+- **網頁服務**（`src/FanCenter.Web/`，ASP.NET Core minimal API，`net9.0-windows`）：只綁 127.0.0.1:8766，對外靠 Cloudflare Tunnel。每 2 秒讀一次本機 API；`sequence` 沒變就不記歷史。存取金鑰是 25 字元 Crockford Base32（125 位元），第一次啟動自動產生在 `%ProgramData%\FanCenter\Web\access-key.txt`；Cookie 是 `{到期時間}.{HMAC}`，簽章金鑰由存取金鑰導出，換金鑰就讓所有登入失效，所以不需要伺服器端的工作階段表。登入只收 JSON（擋表單 CSRF），失敗延遲 800 ms，同一來源 15 分鐘 10 次就鎖；來源只有在連線來自本機（cloudflared）時才採用 `CF-Connecting-IP`。
+- **前端**（`wwwroot`，純 HTML／CSS／JS，不需要建置工具，CSP 不允許行內腳本）：圖表依 dataviz 規則：類別色固定順序（深色、淺色各一組，用驗證器檢查過）、一張圖一個軸（溫度、轉速 %、功耗 W、負載 % 分開畫）、功耗上限用虛線參考線、線尾標名稱、十字線提示、方向鍵、每張圖可切換表格。狀態色只用在警示，並附圖示與文字。
+- **歷史**：30 分鐘的原始資料 + 24 小時的每分鐘平均／最低／最高；溫度角色、電壓、風扇、功耗這些重要序列每 30 分鐘與停止時存成 `history.json.gz`。
+- 測試：`StatusReportTests`（4 個）。網頁服務沒有單元測試，用實機與無頭 Edge 驗證（見〈5.〉〈7.〉）。
+
 ---
 
 ## 4. Minisforum AI X1 Pro 硬體知識
@@ -221,6 +237,7 @@
 | 2026-12-09 | 第二台測試機：清掉 3090 熱點與核心模型後重啟（`865d508` 的程式碼） | 4 個風扇都取得控制，沒有警告；顯示記憶體接面模型保留（1239 筆、可信度 92%） |
 | 2026-12-09 | 同上，3090 跑 AI 運算（320 W、核心負載 94%） | 先驗低估，熱點一度 90.6 °C（臨界 102 °C）；之後風扇 100%、功耗上限 350 → 321 W，熱點穩在 83.8 °C |
 | 2026-12-09 | 同上，運算結束 | 3090 約 94 W、熱點 65 °C，兩個風扇降到 30 %；熱點模型開始學習（只有閒置點，可信度 41%），係數都在範圍內 |
+| 2026-12-10 | 開發機（AI X1 Pro）更新成 v1.2.1 | 本機建置 0 警告、132 個測試通過；Release 檔 SHA-256 與 ProductVersion（`1.2.1+b48c02b`）相符；排程啟動後主風扇、副風扇都取得控制，啟動後約 45 秒內沒有警告 |
 | 2026-12-10 | 第三台測試機（Dell OptiPlex Micro 7010）：Dell DDV 風扇（`8762999`） | CPU 風扇約 2000 RPM，命令列與介面都讀得到；風扇頁顯示「僅監控」與原因說明 |
 | 2026-12-10 | 同上：列出所有磁碟（`0d0a213`） | 3 個磁碟：Micron 2500 NVMe 有溫度與健康；PLEXTOR SATA、USB 外接盒只有使用狀況；總覽的 SSD 溫度錶只有 Micron |
 | 2026-12-10 | 同上：截圖模式在畫面外跑 4 分鐘 | 記錄檔沒有警告或錯誤，也沒有「連續 3 次讀不到溫度」 |
@@ -229,22 +246,36 @@
 | 2026-12-10 | 第二台測試機：NVAPI 唯讀探測（背景運算停止時，經使用者同意） | 電源拓撲只有 GPU／Board 兩項；PR #2594 的查詢可用（mode 0）；三路功耗加總和板卡總功耗完全相同（例如 19.43＋42.47＋43.93＝105.82 W），約 12.26 V；一次約 5 ms；沒有顯示驅動錯誤 |
 | 2026-12-10 | 同上：`2b61555` 的命令列與圖形介面 | 3090 下出現 PCIe 插槽 17.1 W／1.39 A／12.27 V、8-pin #1 35.4 W／2.89 A、8-pin #2 41.1 W／3.35 A，加總 93.6 W 和 NVML 一致；來源顯示「NVIDIA NVAPI」；4070 Laptop 不建立；跑 6 分鐘沒有警告與顯示驅動錯誤。只在閒置時驗證 |
 | 2026-12-10 | 同上：v1.4.0 Release 的單一執行檔（71.1 MB，內含 .NET 9.0.23） | ProductVersion `1.4.0+2f1a8b9`；截圖模式跑 25 秒：各供電輸入正常（PCIe 插槽 17.0 W、8-pin #1 35.3 W、8-pin #2 41.0 W），4 個風扇都取得控制、結束時交還，結束代碼 0，沒有警告；GitHub 上附件的 digest、從 `releases/latest` 重新下載的 SHA-256 都和本機相同 |
+| 2026-12-10 | 開發機（AI X1 Pro）從 v1.2.1 更新成 v1.4.0 | 本機 Release 建置 0 警告、209 個測試通過；Release 檔的 SHA-256 與 GitHub 附件 digest、ProductVersion（`1.4.0+2f1a8b9`）相符，內含 .NET 9.0.23；`--exit` 後兩張轉速表寫回 BIOS 預設（v1.2.1 跑了約 6 小時 15 分，EC 重試 353 次）；排程啟動後 11 秒內主風扇、副風扇都取得控制，之後約 95 秒沒有警告；RTX A500 沒有可判斷的供電輸入（不建立，只記一行 Info）；Dell DDV 判定為非 Dell 系統；2 個 NVMe 都有溫度 |
 | 2026-12-10 | 第二台測試機：10 Hz 唯讀取樣 60 秒（閒置約 105 W） | 驅動每 100 ms 更新；各路加總等於板卡總功耗；推算電壓每筆雜訊 1.2–2.5 mV；閒置資料解不出可靠的電阻 |
 | 2026-12-10 | 同上：接頭電阻監測（`9f01e45` 的 Debug 建置） | 記錄檔有「接頭電阻監測：學習基準中」，NVML 狀態多了「1 張監測接頭電阻」；感測器頁有「接頭電阻基準學習進度」（閒置時 25%）與兩個「電阻變化」（還沒有數值）；設定頁顯示學習狀態與「重設電阻基準」；`power-rails.json` 有寫入，重新啟動後接著累積；命令列讀得到但不寫入；4 個風扇照常取得控制，沒有警告。還沒有高負載資料，基準尚未學會 |
 | 2026-12-10 | 同上：v1.5.0 Release 的單一執行檔（71.2 MB，內含 .NET 9.0.23） | ProductVersion `1.5.0+41d9c1a`；截圖模式跑 30 秒：接頭電阻監測正常（只有閒置資料，學習進度停在 50%），4 個風扇都取得控制、結束時交還，結束代碼 0，沒有警告；GitHub 上附件的 digest、從 `releases/latest` 重新下載的 SHA-256 都和本機相同 |
 | 2026-12-10 | 同上：接頭電阻監測的高負載實測（使用者的 AI 運算，約 11 分鐘） | 運算開始約 3 分鐘後學會基準（1338 筆，模型誤差 2.4 mV）；之後 8 分鐘高負載的摘要：8-pin #1 +0.1 mΩ、8-pin #2 +0.5 mΩ（注意門檻 3.2 mΩ）；唯讀的暫時程式在旁邊看到的即時值 +0.1–+0.7 mΩ；沒有警告 |
+| 2026-12-10 | 開發機（AI X1 Pro）從 v1.4.0 更新成 v1.5.0 | 本機 Release 建置（`878623d`）0 警告、241 個測試通過；Release 檔的 SHA-256 與 GitHub 附件 digest、ProductVersion（`1.5.0+41d9c1a`）相符，內含 .NET 9.0.23；`--exit` 後兩張轉速表寫回 BIOS 預設（v1.4.0 跑了約 2 小時，EC 重試 103 次）；排程啟動後 10 秒內主風扇、副風扇都取得控制，之後約 96 秒沒有警告；RTX A500 沒有可判斷的供電輸入，所以沒有接頭電阻監測，也不會產生 `power-rails.json` |
+| 2026-12-14 | 開發機：狀態 API 的模擬模式測試（`status-web` 的單一執行檔，`--simulate --timescale 20`） | `/api/status` 200、`schema` 1、3 個裝置；POST 回 405、未知路徑 404、`Host: evil.example` 回 421；只綁定 127.0.0.1:8765；設定頁顯示「提供中」；結束代碼 0 |
+| 2026-12-14 | 開發機（AI X1 Pro）從 v1.5.0 換成本機建置 `1.6.0-dev+878623d`（`status-web` 未 commit 的工作目錄） | Release 建置 0 警告、245 個測試通過；`--exit` 後兩張轉速表寫回 BIOS 預設（v1.5.0 這次跑了約 16 小時，EC 重試 997 次）；排程啟動後本機狀態 API 立即啟動，11 秒內主風扇、副風扇都取得控制；SMU PM table 0x5D000B，54/71/60 W；`/api/status` 有 11 個裝置 |
+| 2026-12-14 | 開發機：安裝狀態網頁服務（`tools/install-web.ps1`） | 服務以 LocalService 執行、延遲自動啟動，只聽 127.0.0.1:8766；`/healthz` 回 `ok`；沒帶金鑰 401（錯的金鑰 401、表單格式 415 是在同一份程式的測試執行個體上驗證的）；登入 204 並設定 HttpOnly／Secure／SameSite=Lax 的 Cookie；Bearer 讀得到 11 個裝置；資料夾權限只有 SYSTEM、Administrators、服務 SID 與安裝的使用者；事件記錄有啟動訊息 |
+| 2026-12-14 | 同上：經 Cloudflare Tunnel 從外部連線 | `/healthz` 200（`Server: cloudflare`）；沒帶金鑰 401、錯的金鑰 401；登入 204、Cookie 帶 Secure／HttpOnly／SameSite=Lax；用 Cookie 讀狀態 11 個裝置、歷史 200 且 `no-store`；登入成功與失敗的記錄是訪客的公開 IP（`CF-Connecting-IP`），不是 127.0.0.1。原本 `http://` 也回 200（網域沒開 Always Use HTTPS），改成網頁服務自己 308 轉 https 並加 HSTS 後重測：GET 與 POST 都 308，本機直連不受影響；Chrome 開 `http://` 網址會轉到 https 的登入頁，沒有 CSP 錯誤 |
+| 2026-12-14 | 同上：無頭 Edge 實際登入（桌面深色／淺色、手機寬度） | 登入後 5 張趨勢圖、提示框正常；`document.cookie` 是空的（HttpOnly）；重新整理後免登入；除了登入前那一次 401 沒有主控台錯誤 |
 
 ---
 
 ## 6. 開發機部署現況（AI X1 Pro）
 
-- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`，目前是 v1.2.0 的官方 Release 檔案（SHA-256 `b9e8975548645a1e699529e3310fe649576699afd42e5fc48dbcddded5ca82d1`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
+- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。2026-12-14 09:43 起是**本機建置**的 `1.6.0-dev+878623d`（`status-web` 分支未 commit 的工作目錄，多了本機狀態 API；SHA-256 `7ede4a73d3cf3706a30a45c69f362d3c130d14b899ed13199c4388637c4c59ae`，71.2 MB，內含 .NET 9.0.23），不是 Release 檔案。之前是 v1.5.0 的官方 Release 檔案（SHA-256 `2818019b054dae6d06a3d49cf63d3fef136d342ef587173a9aff22a59a6cc82a`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
+  - **還原成 v1.5.0**：工作目錄的 `publish\status-web\rollback\` 有 `FanCenter-1.5.0.exe` 與更新前的 `config.json` 備份（`publish\` 不進 git）。照下面的更新步驟 5、6 換回去即可；v1.5.0 會忽略 `config.json` 多出來的兩個設定。
+  - 狀態網頁正式發佈（commit、改版本、Release）之後，要再照更新步驟換成 Release 檔案。
+- **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，`1.6.0-dev+878623d`，用 `tools\install-web.ps1` 安裝（LocalService、延遲自動啟動、127.0.0.1:8766）；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：重新 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後再執行一次安裝腳本（保留金鑰與歷史）。
+- **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
   - 主風扇、副風扇：智慧模式，平衡設定檔
   - CPU 功耗上限：智慧功耗調節
 - **X1Pro-FanControl**：它的登入排程已在 2026-12-09 依使用者要求刪除，由 FanCenter 取代。排程 XML 備份在使用者的家目錄，不在這個儲存庫。
-- **更新步驟**（v1.2.0 就是這樣裝的）：
+  - 2026-12-09 16:57 FanCenter 正常結束（記錄沒寫原因；16:53、16:54 各有一筆等不到 `Global\Access_EC` 的警告）。17:09 另一個工作階段不知道 X1Pro-FanControl 已被取代（它自己的交接文件當時沒寫），用它的 `-Install` 把排程裝回去並啟動，到 12-10 07:51 都是它在控制副風扇。
+  - 2026-12-10 07:51 經使用者同意，用 X1Pro-FanControl 的 `-Uninstall` 結束並移除排程（兩張風扇表先寫回 BIOS 預設），換成 v1.2.1 後用排程啟動 FanCenter。兩邊的交接文件現在都寫明了不要把 X1Pro-FanControl 裝回去。
+- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的）：
   1. `git fetch`；檢查新 commit 對硬體的影響（有沒有新的 EC／SMU 寫入、有沒有開啟 LHM Storage）
   2. 在本機建置，跑完全部測試
   3. `gh release download <tag> -R Cary5031/FanCenter -p FanCenter.exe -D <新的空資料夾>`
@@ -290,11 +321,16 @@
 - **截圖模式的 UI Automation**：視窗不在工作列，`MainWindowHandle` 是 0，要從桌面（`AutomationElement.RootElement`）的子視窗依 ProcessId 找。感測器頁下方的裝置不用捲動，在搜尋框（Edit，ValuePattern）輸入裝置名稱就會篩選出來。
 - **在畫面外長時間執行**：`--delay` 最多 600 秒，可以當成「跑幾分鐘、截圖後自動結束」，再看記錄檔有沒有警告。
 - 給 Windows PowerShell 5.1 執行、含中文的 .ps1 要存成含 BOM 的 UTF-8；沒有 BOM 會被當成系統字碼頁（Big5）讀，字串會壞掉。
+- **狀態網頁的畫面檢查**：用無頭 Edge（`--headless --remote-debugging-port=<port>`）加上 Node 透過 CDP 登入、截圖（深色、淺色用 `Emulation.setEmulatedMedia`，手機用 `setDeviceMetricsOverride`）。金鑰用環境變數傳給腳本，不要印出來。另外開一個測試執行個體（`--Web:Port=8767 --Web:DataDirectory=<暫存資料夾>`）就不會動到正式服務的金鑰與歷史。
+- `dotnet build` 的輸出沒有 `wwwroot`，`FanCenter.Web` 要從 `dotnet publish` 的輸出執行；發佈時加 `-p:Version=…`，否則版本顯示 `Directory.Build.props` 的版本。
+- `sc.exe qc` 的輸出在 PowerShell 裡中文顯示名稱會變亂碼（字碼頁），實際沒問題；用 `(Get-Service FanCenterWeb).DisplayName` 確認。
 
 ---
 
 ## 8. 未解決與待辦
 
+- 狀態網頁（`status-web` 分支）還沒 commit：使用者決定後再 commit、改版本（建議 1.6.0）、發佈 Release，並把開發機換成 Release 檔案（見〈6.〉）。
+- README 的 X1 Pro 說明裡 SMU PM table 版本的文字比程式碼的 `KnownPmTables` 舊（開發機是 0x5D000B，程式已支援），有空時更新。
 - 副風扇的選段溫度來源未確認（推測是 EC 0x05）。
 - 門檻溫度、0x2F、EC 指令 0xB1／0xB2 都沒有測試過；要測必須先取得使用者同意。
 - 智慧模式試用中：熱模型還在學習；閒置時副風扇 14 %，比 X1Pro-FanControl 的 30 % 安靜，記憶體接近 60 °C 才加速。
@@ -306,5 +342,4 @@
 - 第二台測試機的 RTX 4070 Laptop 從 2026-12-10 11:55 重新啟動 FanCenter 後一直醒著（D0、0% 負載），沒有再進入 D3；這比各供電輸入功能早，原因還沒查（可能有別的程式在用它）。
 - 各供電輸入只在 RTX 3090 FE 閒置時驗證過。6-pin、16-pin 的卡、較新的資料格式（mode 1）都沒有實機驗證，靠啟動時的加總檢查把關。
 - 接頭電阻監測只有一次 8 分鐘的高負載資料（正常時 +0.1／+0.5 mΩ）。累積幾次較長的運算（數小時、不同室溫）後，看記錄檔「高負載 N 分鐘，接頭電阻變化」摘要的分布，再決定要不要調緊門檻（例如注意門檻從 3.2 mΩ 降到約 2 mΩ）。
-- AI X1 Pro 上裝的還是 v1.2.0，可以照〈6.〉的更新步驟換成 v1.5.0（要先問使用者）。
 - GitHub 上的 `release-1.2.0`、`sensor-coverage`、`thermal-model-fix`、`release-1.2.1`、`dell-ddv-and-disks`、`release-1.3.0`、`gpu-power-rails`、`release-1.4.0`、`rail-resistance-alert`、`rail-monitor-field-results` 分支都已併入 `main`，使用者要的話可以刪除。
