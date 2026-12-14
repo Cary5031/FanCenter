@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-14，對應 v1.5.0（`41d9c1a`）；`main` 另有記錄訊息的小修改（`8ef28fd`）；`status-web` 分支有還沒 commit 的狀態網頁（見〈3.〉）
+- 最後更新：2026-12-14，對應 v1.6.0（`5f64858`，狀態網頁）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -70,7 +70,11 @@
 | `9f01e45` | | 顯示卡供電接頭監測：某一路 8-pin 的線材與接頭電阻變大時警示並跳出系統匣通知（細節見下） |
 | `41d9c1a` | v1.5.0 | 版本 1.5.0：顯示卡供電接頭監測的發布版 |
 | `8ef28fd` | | 接頭電阻監測：學會基準的記錄不再列出估計電阻（實測是負值，容易被誤會；細節見下） |
-| （未 commit） | | `status-web` 分支：FanCenter 的本機狀態 API、狀態網頁 `FanCenter.Web`（Windows 服務）與安裝腳本，給 Cloudflare Tunnel 對外（細節見下） |
+| `381ef2b` | | 狀態網頁：FanCenter 的本機狀態 API、狀態網頁 `FanCenter.Web`（Windows 服務）與安裝腳本，給 Cloudflare Tunnel 對外（細節見下） |
+| `8ec8154` | | 安裝腳本：Windows PowerShell 5.1 也能執行 Release 的 zip（`$PSScriptRoot`、sc.exe 參數跳脫，見〈7.〉） |
+| `07e219d` | | 狀態網頁改成與桌面程式相同的 HUD 外觀：弧形儀表、旋轉的風扇、發光數據條（細節見下） |
+| `a145355` | | 狀態網頁：首頁引用的 app.js／app.css 加內容雜湊（Cloudflare 會把 .js／.css 的瀏覽器快取改成 4 小時，細節見下） |
+| `5f64858` | v1.6.0 | 版本 1.6.0：狀態網頁的發布版 |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -158,7 +162,7 @@
   - 負載時三路電壓一起從約 12.27 V 降到約 12.1 V（電源端的共同壓降，減去平均後消掉）。
 - 測試：`RailResistanceMonitorTests`（模擬的電源與線材，含兩個 8-pin 並聯時分流跟著電阻改變）。
 
-### 狀態網頁（`status-web` 分支，尚未 commit）的內容與脈絡
+### 狀態網頁（`381ef2b`、`07e219d`、`a145355`，v1.6.0）的內容與脈絡
 
 使用者想從外部網站查看主機目前的狀態（2026-12-14）。用法寫在 README〈狀態網頁〉，這裡記錄設計決策：
 
@@ -258,25 +262,27 @@
 | 2026-12-14 | 開發機：安裝狀態網頁服務（`tools/install-web.ps1`） | 服務以 LocalService 執行、延遲自動啟動，只聽 127.0.0.1:8766；`/healthz` 回 `ok`；沒帶金鑰 401（錯的金鑰 401、表單格式 415 是在同一份程式的測試執行個體上驗證的）；登入 204 並設定 HttpOnly／Secure／SameSite=Lax 的 Cookie；Bearer 讀得到 11 個裝置；資料夾權限只有 SYSTEM、Administrators、服務 SID 與安裝的使用者；事件記錄有啟動訊息 |
 | 2026-12-14 | 同上：經 Cloudflare Tunnel 從外部連線 | `/healthz` 200（`Server: cloudflare`）；沒帶金鑰 401、錯的金鑰 401；登入 204、Cookie 帶 Secure／HttpOnly／SameSite=Lax；用 Cookie 讀狀態 11 個裝置、歷史 200 且 `no-store`；登入成功與失敗的記錄是訪客的公開 IP（`CF-Connecting-IP`），不是 127.0.0.1。原本 `http://` 也回 200（網域沒開 Always Use HTTPS），改成網頁服務自己 308 轉 https 並加 HSTS 後重測：GET 與 POST 都 308，本機直連不受影響；Chrome 開 `http://` 網址會轉到 https 的登入頁，沒有 CSP 錯誤 |
 | 2026-12-14 | 同上：無頭 Edge 實際登入（桌面深色／淺色、手機寬度） | 登入後 5 張趨勢圖、提示框正常；`document.cookie` 是空的（HttpOnly）；重新整理後免登入；除了登入前那一次 401 沒有主控台錯誤 |
+| 2026-12-14 | 開發機：HUD 外觀（`07e219d`，測試執行個體讀實機的本機 API） | 無頭 Edge 1440／1024／390 寬：6 個弧形儀表（GPU 核心、CPU 封裝、DIMM ×2、SSD ×2）與 2 個風扇；數值、目標三角形、預測點、臨界區段的位置正確；扇葉角度持續改變，弧線 `stroke-dasharray` 與光點 `transform` 隨數值更新；窄螢幕改單欄、沒有水平捲動；滑過趨勢圖有提示框；除了登入前那一次 401 沒有主控台錯誤 |
+| 2026-12-14 | 同上：經 Cloudflare 的快取 | 伺服器對 app.js 送 `no-cache`，經 Cloudflare 後變成 `max-age=14400`（`cf-cache-status` MISS／REVALIDATED），HTML 維持 `no-cache`。加內容雜湊（`a145355`）後首頁引用 `app.js?v=…`、`app.css?v=…`：帶版本的網址 200、HEAD 200、Brotli 壓縮、CSP 照舊 |
+| 2026-12-14 | 開發機從本機建置換成 v1.6.0 Release 檔案（FanCenter 與狀態網頁服務；中間裝過未發佈的 `688c830`、`e7ae2c9` 建置） | 本機 Release 建置 0 警告、245 個測試通過；GitHub 附件下載回來的 SHA-256 與 digest 相符，ProductVersion `1.6.0+5f64858`，內含 .NET 9.0.23；網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留；`--exit` 1 秒內結束、兩張轉速表寫回 BIOS 預設（EC 重試 61 次）；排程啟動後本機狀態 API 立即啟動，11 秒內主風扇、副風扇都取得控制，沒有警告；外部經 Cloudflare 讀到兩邊都是 `1.6.0+5f64858`、11 個裝置，`http://` 仍 308 |
 
 ---
 
 ## 6. 開發機部署現況（AI X1 Pro）
 
-- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。2026-12-14 09:43 起是**本機建置**的 `1.6.0-dev+878623d`（`status-web` 分支未 commit 的工作目錄，多了本機狀態 API；SHA-256 `7ede4a73d3cf3706a30a45c69f362d3c130d14b899ed13199c4388637c4c59ae`，71.2 MB，內含 .NET 9.0.23），不是 Release 檔案。之前是 v1.5.0 的官方 Release 檔案（SHA-256 `2818019b054dae6d06a3d49cf63d3fef136d342ef587173a9aff22a59a6cc82a`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - **還原成 v1.5.0**：工作目錄的 `publish\status-web\rollback\` 有 `FanCenter-1.5.0.exe` 與更新前的 `config.json` 備份（`publish\` 不進 git）。照下面的更新步驟 5、6 換回去即可；v1.5.0 會忽略 `config.json` 多出來的兩個設定。
-  - 狀態網頁正式發佈（commit、改版本、Release）之後，要再照更新步驟換成 Release 檔案。
+- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。2026-12-14 11:20 起是 v1.6.0 的 Release 檔案（`1.6.0+5f64858`，SHA-256 `2a2a56e770f8ff22f7e057e3ac8e63030dd6bedb32dd24670152e97e3d7e51d9`，與 GitHub 附件相同，內含 .NET 9.0.23）。之前是 v1.5.0 的官方 Release 檔案（SHA-256 `2818019b054dae6d06a3d49cf63d3fef136d342ef587173a9aff22a59a6cc82a`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
+  - **還原成 v1.5.0**：`gh release download v1.5.0` 或工作目錄 `publish\status-web\rollback\` 的 `FanCenter-1.5.0.exe`（另有加狀態 API 之前的 `config.json` 備份；`publish\` 不進 git）。照下面的更新步驟 5、6 換回去即可；v1.5.0 會忽略 `config.json` 多出來的兩個設定，狀態網頁會顯示「讀不到 FanCenter」。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，`1.6.0-dev+878623d`，用 `tools\install-web.ps1` 安裝（LocalService、延遲自動啟動、127.0.0.1:8766）；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：重新 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後再執行一次安裝腳本（保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.6.0（`1.6.0+5f64858`，從 Release 的 `FanCenter.Web-1.6.0.zip` 安裝），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
-  - 主風扇、副風扇：智慧模式，平衡設定檔
+  - 主風扇、副風扇：智慧模式，原本是平衡設定檔；2026-12-14 讀到的是「效能」設定檔（做狀態網頁的工作階段沒有動過設定；照規則不要自己改回）
   - CPU 功耗上限：智慧功耗調節
 - **X1Pro-FanControl**：它的登入排程已在 2026-12-09 依使用者要求刪除，由 FanCenter 取代。排程 XML 備份在使用者的家目錄，不在這個儲存庫。
   - 2026-12-09 16:57 FanCenter 正常結束（記錄沒寫原因；16:53、16:54 各有一筆等不到 `Global\Access_EC` 的警告）。17:09 另一個工作階段不知道 X1Pro-FanControl 已被取代（它自己的交接文件當時沒寫），用它的 `-Install` 把排程裝回去並啟動，到 12-10 07:51 都是它在控制副風扇。
   - 2026-12-10 07:51 經使用者同意，用 X1Pro-FanControl 的 `-Uninstall` 結束並移除排程（兩張風扇表先寫回 BIOS 預設），換成 v1.2.1 後用排程啟動 FanCenter。兩邊的交接文件現在都寫明了不要把 X1Pro-FanControl 裝回去。
-- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的）：
+- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的；v1.6.0 是發佈者自己建置的同一個檔案，裝好後再比對 GitHub 附件的 SHA-256）：
   1. `git fetch`；檢查新 commit 對硬體的影響（有沒有新的 EC／SMU 寫入、有沒有開啟 LHM Storage）
   2. 在本機建置，跑完全部測試
   3. `gh release download <tag> -R Cary5031/FanCenter -p FanCenter.exe -D <新的空資料夾>`
@@ -324,7 +330,7 @@
 - 給 Windows PowerShell 5.1 執行、含中文的 .ps1 要存成含 BOM 的 UTF-8；沒有 BOM 會被當成系統字碼頁（Big5）讀，字串會壞掉。
 - Windows PowerShell 5.1 以 `-File` 執行時，`param()` 預設值裡的 `$PSScriptRoot` 是空字串（pwsh 正常），用它組路徑會在參數繫結時就失敗；要在腳本主體裡決定（`tools/install-web.ps1` 就是這樣做）。
 - Windows PowerShell 5.1 呼叫原生程式時不會跳脫參數裡的雙引號（pwsh 7.3 起會），`sc.exe ... binPath= "\"C:\Program Files\...\" --參數"` 這種參數在 5.1 會被拆壞、sc.exe 只印出用法。`tools/install-web.ps1` 改成自己組命令列，再用 `ProcessStartInfo` 執行。
-- **狀態網頁的畫面檢查**：用無頭 Edge（`--headless --remote-debugging-port=<port>`）加上 Node 透過 CDP 登入、截圖（深色、淺色用 `Emulation.setEmulatedMedia`，手機用 `setDeviceMetricsOverride`）。金鑰用環境變數傳給腳本，不要印出來。另外開一個測試執行個體（`--Web:Port=8767 --Web:DataDirectory=<暫存資料夾>`）就不會動到正式服務的金鑰與歷史。
+- **狀態網頁的畫面檢查**：用無頭 Edge（`--headless --remote-debugging-port=<port>`）加上 Node 透過 CDP 登入、截圖（只有深色主題；手機用 `setDeviceMetricsOverride`）。金鑰用環境變數傳給腳本，不要印出來。另外開一個測試執行個體（`--Web:Port=8767 --Web:DataDirectory=<暫存資料夾>`）就不會動到正式服務的金鑰與歷史；把正式服務的 `history.json.gz` 複製進暫存資料夾，6／24 小時的圖才有資料。確認動畫：隔幾百毫秒讀兩次 `.spinner > g` 的 `transform` 與 `.gauge .arc` 的 `stroke-dasharray`（無頭模式的 `requestAnimationFrame` 很慢，只看有沒有變）。測試執行個體也會寫進事件記錄的 `FanCenterWeb` 來源（例如「已產生新的存取金鑰：<暫存資料夾>」），不是正式服務的訊息。
 - `dotnet build` 的輸出沒有 `wwwroot`，`FanCenter.Web` 要從 `dotnet publish` 的輸出執行；發佈時加 `-p:Version=…`，否則版本顯示 `Directory.Build.props` 的版本。
 - `sc.exe qc` 的輸出在 PowerShell 裡中文顯示名稱會變亂碼（字碼頁），實際沒問題；用 `(Get-Service FanCenterWeb).DisplayName` 確認。
 
@@ -332,7 +338,7 @@
 
 ## 8. 未解決與待辦
 
-- 狀態網頁（`status-web` 分支）還沒 commit：使用者決定後再 commit、改版本（建議 1.6.0）、發佈 Release，並把開發機換成 Release 檔案（見〈6.〉）。
+- 狀態網頁新增會變動的靜態檔時，要加進 `IndexPage.Assets`，否則經 Cloudflare 會被瀏覽器快取 4 小時。若想從根本解決，可以請使用者在 Cloudflare 把網域的 Browser Cache TTL 改成「Respect Existing Headers」（要使用者同意並自己操作）。
 - README 的 X1 Pro 說明裡 SMU PM table 版本的文字比程式碼的 `KnownPmTables` 舊（開發機是 0x5D000B，程式已支援），有空時更新。
 - 副風扇的選段溫度來源未確認（推測是 EC 0x05）。
 - 門檻溫度、0x2F、EC 指令 0xB1／0xB2 都沒有測試過；要測必須先取得使用者同意。
