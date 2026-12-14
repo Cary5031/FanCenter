@@ -321,6 +321,8 @@
 - **截圖模式的 UI Automation**：視窗不在工作列，`MainWindowHandle` 是 0，要從桌面（`AutomationElement.RootElement`）的子視窗依 ProcessId 找。感測器頁下方的裝置不用捲動，在搜尋框（Edit，ValuePattern）輸入裝置名稱就會篩選出來。
 - **在畫面外長時間執行**：`--delay` 最多 600 秒，可以當成「跑幾分鐘、截圖後自動結束」，再看記錄檔有沒有警告。
 - 給 Windows PowerShell 5.1 執行、含中文的 .ps1 要存成含 BOM 的 UTF-8；沒有 BOM 會被當成系統字碼頁（Big5）讀，字串會壞掉。
+- Windows PowerShell 5.1 以 `-File` 執行時，`param()` 預設值裡的 `$PSScriptRoot` 是空字串（pwsh 正常），用它組路徑會在參數繫結時就失敗；要在腳本主體裡決定（`tools/install-web.ps1` 就是這樣做）。
+- Windows PowerShell 5.1 呼叫原生程式時不會跳脫參數裡的雙引號（pwsh 7.3 起會），`sc.exe ... binPath= "\"C:\Program Files\...\" --參數"` 這種參數在 5.1 會被拆壞、sc.exe 只印出用法。`tools/install-web.ps1` 改成自己組命令列，再用 `ProcessStartInfo` 執行。
 - **狀態網頁的畫面檢查**：用無頭 Edge（`--headless --remote-debugging-port=<port>`）加上 Node 透過 CDP 登入、截圖（深色、淺色用 `Emulation.setEmulatedMedia`，手機用 `setDeviceMetricsOverride`）。金鑰用環境變數傳給腳本，不要印出來。另外開一個測試執行個體（`--Web:Port=8767 --Web:DataDirectory=<暫存資料夾>`）就不會動到正式服務的金鑰與歷史。
 - `dotnet build` 的輸出沒有 `wwwroot`，`FanCenter.Web` 要從 `dotnet publish` 的輸出執行；發佈時加 `-p:Version=…`，否則版本顯示 `Directory.Build.props` 的版本。
 - `sc.exe qc` 的輸出在 PowerShell 裡中文顯示名稱會變亂碼（字碼頁），實際沒問題；用 `(Get-Service FanCenterWeb).DisplayName` 確認。

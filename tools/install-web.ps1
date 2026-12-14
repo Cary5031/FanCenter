@@ -30,7 +30,7 @@
 [CmdletBinding()]
 param(
     # dotnet publish 的輸出資料夾；預設：腳本旁邊有程式檔（Release 的 zip）就用腳本所在的資料夾，否則用 ..\publish\web
-    [string]$Source = $(if (Test-Path (Join-Path $PSScriptRoot 'FanCenter.Web.exe')) { $PSScriptRoot } else { Join-Path $PSScriptRoot '..\publish\web' }),
+    [string]$Source,
     [string]$InstallDir = (Join-Path $env:ProgramFiles 'FanCenter\Web'),
     [ValidateRange(1024, 65535)]
     [int]$Port = 8766,
@@ -43,12 +43,34 @@ param(
 $ErrorActionPreference = 'Stop'
 $ServiceName = 'FanCenterWeb'
 $ExeName = 'FanCenter.Web.exe'
+
+# Windows PowerShell 5.1 以 -File 執行時，參數預設值裡的 $PSScriptRoot 是空的，所以在這裡決定
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $Source) {
+    $Source = if (Test-Path (Join-Path $scriptDir $ExeName)) { $scriptDir } else { Join-Path $scriptDir '..\publish\web' }
+}
 $DataDir = Join-Path $env:ProgramData 'FanCenter\Web'
 
+# 依 Windows 命令列規則加上引號（含引號的參數，例如 binPath）
+function ConvertTo-CommandLineArg([string]$Value) {
+    if ($Value -eq '') { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) ($m.Groups[1].Value * 2) + '\"' })
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+}
+
+# 命令列自己組好再交給 sc.exe：Windows PowerShell 5.1 傳給原生程式時不會跳脫參數裡的引號，binPath 會被拆壞
 function Invoke-Sc([string[]]$Arguments) {
-    $output = & sc.exe @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "sc.exe $($Arguments[0]) 失敗（$LASTEXITCODE）：$output"
+    $psi = New-Object Diagnostics.ProcessStartInfo 'sc.exe', ((($Arguments | ForEach-Object { ConvertTo-CommandLineArg $_ })) -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $output = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    if ($p.ExitCode -ne 0) {
+        throw "sc.exe $($Arguments[0]) 失敗（$($p.ExitCode)）：$output"
     }
 }
 
@@ -102,6 +124,16 @@ if (-not $resolved -or -not (Test-Path (Join-Path $Source $ExeName))) {
 }
 if (-not (Test-Path (Join-Path $Source 'wwwroot\index.html'))) {
     throw "$Source 缺少 wwwroot，請用 dotnet publish 的輸出（不是 bin 資料夾）"
+}
+
+# 更新到一半失敗時，把原本的服務啟動回來（程式檔可能已經換成新版）
+$wasInstalled = [bool](Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)
+trap {
+    if ($wasInstalled -and (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue).Status -eq 'Stopped') {
+        Write-Host "安裝失敗，重新啟動原本的服務 $ServiceName" -ForegroundColor Yellow
+        Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    }
+    break
 }
 
 # 1. 程式檔
