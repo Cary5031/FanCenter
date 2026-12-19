@@ -724,7 +724,7 @@ public sealed class ControlEngine : IDisposable
         rt.Following = own is double o && desired > o + 0.5;
         if (rt.Following)
         {
-            status += $" ｜ 雙風扇同步：跟隨 {rt.SyncLeader} → {desired:0}%";
+            status += $" ｜ {rt.SyncLabel ?? "雙風扇同步"}：跟隨 {rt.SyncLeader} → {desired:0}%";
         }
         else if (rt.SyncActive)
         {
@@ -981,7 +981,10 @@ public sealed class ControlEngine : IDisposable
             rt.SyncActive = false;
             rt.SyncFloor = null;
             rt.SyncLeader = null;
+            rt.SyncLabel = null;
         }
+
+        UpdateSameCardSync(now);
 
         var cfg = _config.FanSync ?? new FanSyncConfig();
         var groups = _hub.Fans
@@ -1083,6 +1086,44 @@ public sealed class ControlEngine : IDisposable
                 gpu,
                 gpuSensor is null ? null : ConfigFactory.LabelFor(gpuSensor),
                 status);
+        }
+    }
+
+    /// <summary>
+    /// 同一張顯示卡的風扇一律同步：它們吹的是同一片散熱器，各自的模型與積分卻會學出不同的需求
+    /// （實測：一個 90% 以上、另一個停在 40–60%，熱點因此壓不下來）。兩個以上的風扇都在智慧控溫時，
+    /// 每個風扇的最低轉速拉到同卡其他風扇（上一週期）自己算出的需求，一起以較高的那個轉速運轉。
+    /// 參考「自己的」需求而不是同步後的轉速，才不會互相鎖在高轉速。手動、曲線或自動的風扇不參與，
+    /// 使用者指定的轉速不會被改掉。
+    /// </summary>
+    private void UpdateSameCardSync(DateTime now)
+    {
+        var groups = _hub.Fans
+            .Where(f => f.CanControl && f.Device.Kind == DeviceKind.Gpu)
+            .GroupBy(f => f.Device.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+        {
+            var smart = group
+                .Where(f => UnderSoftwareControl(f, now) && _config.Fans.GetValueOrDefault(f.Id) is { Mode: FanControlMode.Smart })
+                .ToList();
+            if (smart.Count < 2)
+            {
+                continue;
+            }
+
+            foreach (var fan in smart)
+            {
+                var rt = FanRuntimeFor(fan);
+                foreach (var other in smart.Where(o => !ReferenceEquals(o, fan)))
+                {
+                    if (FanRuntimeFor(other).OwnDemand is double demand && demand > (rt.SyncFloor ?? double.NegativeInfinity))
+                    {
+                        rt.SyncFloor = demand;
+                        rt.SyncLeader = other.Name;
+                        rt.SyncLabel = "同卡風扇同步";
+                    }
+                }
+            }
         }
     }
 
@@ -1779,9 +1820,9 @@ public sealed class ControlEngine : IDisposable
             _alerts.Raise(new EngineAlert($"fan-error:{fan.Id}", AlertSeverity.Warning, "風扇控制錯誤", $"{label}：{rt.Error}", fan.Device.Id), stickySeconds: 30);
         }
 
-        // 風扇已到上限仍壓不住溫度：建議啟用智慧功耗調節
+        // 風扇已到上限仍壓不住溫度：建議啟用智慧功耗調節（跟隨同組風扇到上限的由帶頭的風扇提醒，不重複）
         var governing = rt.LastSmart?.Constraints.FirstOrDefault(c => c.Governing);
-        var infeasible = rt.LastSmart is { Saturated: true, Emergency: false } && governing?.Temperature > governing?.Target + 2;
+        var infeasible = rt.LastSmart is { Saturated: true, Emergency: false } && !rt.Following && governing?.Temperature > governing?.Target + 2;
         rt.SaturatedSeconds = infeasible ? rt.SaturatedSeconds + dt : 0;
         if (rt.SaturatedSeconds < 60 || governing is null)
         {
@@ -2150,6 +2191,9 @@ public sealed class ControlEngine : IDisposable
         public double? SyncFloor { get; set; }
 
         public string? SyncLeader { get; set; }
+
+        /// <summary>同步的種類（狀態文字用）：null＝筆電的雙風扇同步。</summary>
+        public string? SyncLabel { get; set; }
 
         public double? CurveInput { get; set; }
 

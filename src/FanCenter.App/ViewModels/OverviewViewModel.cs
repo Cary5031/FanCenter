@@ -1070,6 +1070,7 @@ public sealed partial class DecisionViewModel : ObservableObject
             : Tone.Teal;
         Note = state.Emergency ? "臨界保護"
             : smart.Saturated ? "已達轉速上限"
+            : governing is { Correction: >= 0.5 } ? $"模型修正 +{governing.Correction:0.0}°C" // 實測比模型熱：模型已依實測修正
             : governing is null or { ModelSamples: 0 } ? "先驗模型"
             : governing.ModelConfidence < 0.05 ? "模型學習中" // 已有樣本但還不足以採信，避免顯示「模型 0%」
             : $"模型 {governing.ModelConfidence:P0}";

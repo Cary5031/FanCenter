@@ -639,10 +639,11 @@ public sealed partial class ConstraintViewModel : ObservableObject
         Confidence = status?.ModelConfidence ?? 0;
         Governing = status?.Governing ?? false;
         Stale = status?.Stale ?? false;
+        var corrected = status is { Correction: >= 0.5 } ? $" · 實測修正 +{status.Correction:0.0}°C" : string.Empty;
         ModelText = !UsesModel ? "輔助條件（不使用模型）"
             : status is null ? "--"
-            : status.ModelSamples == 0 ? "先驗模型 · 等待穩態資料"
-            : $"已學習 {status.ModelSamples} 筆 · 可信度 {status.ModelConfidence:P0}";
+            : status.ModelSamples == 0 ? $"先驗模型 · 等待穩態資料{corrected}"
+            : $"已學習 {status.ModelSamples} 筆 · 可信度 {status.ModelConfidence:P0}{corrected}";
         StateTone = Stale ? Tone.Mute
             : Temperature >= Critical ? Tone.Red
             : Temperature > Target + 0.5 ? Tone.Amber

@@ -34,9 +34,10 @@ public static class SimulationBench
         WorkloadScript? script = null,
         double step = 1.0,
         ModelStore? models = null,
-        Action<EngineSnapshot>? observe = null)
+        Action<EngineSnapshot>? observe = null,
+        SimulatedProvider? provider = null)
     {
-        var sim = new SimulatedProvider(script);
+        var sim = provider ?? new SimulatedProvider(script);
         using var hub = new HardwareHub(new IHardwareProvider[] { sim }, NullLog.Instance);
         using var engine = new ControlEngine(hub, new AppConfig(), models ?? new ModelStore(null), new RecoveryJournal(null), NullLog.Instance);
         engine.Initialize();

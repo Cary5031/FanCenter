@@ -301,6 +301,105 @@ public sealed class EngineTests : IDisposable
         engine.Shutdown();
     }
 
+    [Fact]
+    public void FansOnTheSameGraphicsCardRunTogether()
+    {
+        var gpu = new FakeGpu { HotSpot = 85 };
+        using var hub = new HardwareHub(new IHardwareProvider[] { gpu }, NullLog.Instance);
+        var engine = new ControlEngine(hub, new AppConfig(), new ModelStore(null), new RecoveryJournal(null), NullLog.Instance);
+        engine.Initialize();
+
+        // 兩個風扇各自的條件算出不同的需求（實機上是兩個風扇學到不同的模型）：風扇 1 認為已超標、風扇 2 認為還有餘裕
+        static ThermalConstraintConfig Hot(double target) => new()
+        {
+            SensorId = FakeGpu.HotSpotId,
+            Role = SensorRole.GpuHotSpotTemperature,
+            Label = "熱點",
+            Target = target,
+            Critical = 102,
+            UseModel = false,
+        };
+        engine.UpdateConfig((c, _) =>
+        {
+            foreach (var (fan, target) in new[] { (FakeGpu.Fan1, 80.0), (FakeGpu.Fan2, 95.0) })
+            {
+                c.Fans[fan].Mode = FanControlMode.Smart;
+                c.Fans[fan].MinPercent = 30;
+                c.Fans[fan].Smart.Constraints.Add(Hot(target));
+            }
+        });
+
+        var t0 = DateTime.UtcNow;
+        var t = 0;
+        EngineSnapshot Run(int seconds)
+        {
+            EngineSnapshot? s = null;
+            for (var i = 0; i < seconds; i++)
+            {
+                s = engine.Step(t0.AddSeconds(++t));
+            }
+
+            return s!;
+        }
+
+        var s = Run(60);
+        var leader = s.Fans.First(f => f.FanId == FakeGpu.Fan1);
+        var follower = s.Fans.First(f => f.FanId == FakeGpu.Fan2);
+        Assert.True(leader.CommandedPercent > 50, $"風扇 1 {leader.CommandedPercent:0}%");
+        Assert.True(follower.Smart!.OwnDemand < leader.CommandedPercent - 10, $"風扇 2 自己的需求 {follower.Smart.OwnDemand:0}%，風扇 1 {leader.CommandedPercent:0}%");
+        Assert.True(Math.Abs(leader.CommandedPercent!.Value - follower.CommandedPercent!.Value) <= 1, $"兩個風扇應一起運轉：{leader.CommandedPercent:0}% / {follower.CommandedPercent:0}%");
+        Assert.True(follower.Following);
+        Assert.False(leader.Following);
+        Assert.Contains("同卡風扇同步：跟隨 GPU 風扇 1", follower.Status);
+        Assert.Empty(s.FanSyncs); // 筆電的雙風扇同步狀態不受影響
+
+        // 使用者把風扇 2 改成手動：使用者指定的轉速優先，不再跟隨
+        engine.UpdateConfig((c, _) =>
+        {
+            c.Fans[FakeGpu.Fan2].Mode = FanControlMode.Manual;
+            c.Fans[FakeGpu.Fan2].ManualPercent = 40;
+        });
+        s = Run(3);
+        follower = s.Fans.First(f => f.FanId == FakeGpu.Fan2);
+        Assert.Equal(40, follower.CommandedPercent);
+        Assert.False(follower.Following);
+        engine.Shutdown();
+    }
+
+    /// <summary>測試用獨立顯示卡：熱點溫度可直接設定，兩個吹同一片散熱器的可控風扇。</summary>
+    private sealed class FakeGpu : IHardwareProvider
+    {
+        public const string Id = "gpu:test#0";
+        public const string Fan1 = Id + "/fan/1";
+        public const string Fan2 = Id + "/fan/2";
+        public const string HotSpotId = Id + "/hotspot";
+        private Sensor? _hot;
+
+        public double HotSpot { get; set; } = 60;
+
+        public string Name => "測試顯示卡";
+
+        public string Status => "運作中";
+
+        public bool IsActive => true;
+
+        public void Open(HardwareRegistry registry)
+        {
+            var device = registry.GetOrAdd(Id, "測試顯示卡", DeviceKind.Gpu);
+            _hot = new Sensor(HotSpotId, "GPU Hot Spot", SensorKind.Temperature, device, Name) { Role = SensorRole.GpuHotSpotTemperature };
+            device.Sensors.Add(_hot);
+            device.Fans.Add(new FakeFan(Fan1, "GPU 風扇 1", device));
+            device.Fans.Add(new FakeFan(Fan2, "GPU 風扇 2", device));
+            registry.MarkChanged();
+        }
+
+        public void Update(DateTime nowUtc) => _hot!.SetValue(HotSpot, nowUtc);
+
+        public void Dispose()
+        {
+        }
+    }
+
     /// <summary>測試用筆電：CPU／GPU 溫度可直接設定，兩個共用散熱模組的可控風扇。</summary>
     private sealed class FakeLaptop : IHardwareProvider
     {

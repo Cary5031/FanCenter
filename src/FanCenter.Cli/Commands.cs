@@ -357,7 +357,7 @@ internal static class Commands
             var fan = s.Fans.First(f => f.FanId == SimulationBench.GpuFan);
             var limit = BenchRun.PowerLimitOf(SimulationBench.PowerLimit)(s);
             var parts = fan.Smart?.Constraints.Select(c =>
-                $"{(c.Governing ? "*" : " ")}{c.Role.ToString()[3..6]} T{F(c.Temperature)} P{F(c.Predicted)} ss{F(c.SteadyState, "0")} ff{F(c.Feedforward, "0")} d{c.Demand:0} n{c.ModelSamples} c{c.ModelConfidence:0.0}")
+                $"{(c.Governing ? "*" : " ")}{c.Role.ToString()[3..6]} T{F(c.Temperature)} P{F(c.Predicted)} ss{F(c.SteadyState, "0")} ff{F(c.Feedforward, "0")} d{c.Demand:0} n{c.ModelSamples} c{c.ModelConfidence:0.0} δ{c.Correction:0.0}")
                 ?? Enumerable.Empty<string>();
             var phase = TextWidth.PadRight(s.SimulationPhase ?? string.Empty, 14);
             Console.WriteLine($"{step,5} {phase} fan {F(fan.CommandedPercent, "0"),3} dem {F(fan.DemandPercent, "0"),3} lim {F(limit, "0")} | {string.Join(" | ", parts)}");

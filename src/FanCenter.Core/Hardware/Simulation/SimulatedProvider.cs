@@ -24,13 +24,15 @@ public sealed class SimulatedProvider : IHardwareProvider
     private SimModeChannel _cpuMode = null!;
     private bool _opened;
 
-    public SimulatedProvider(WorkloadScript? script = null, double roomTemperature = 26, int seed = 42, double startOffsetSeconds = 0)
+    /// <param name="gpu">GPU 熱模型（測試用，例如散熱較差的外接顯卡盒）；null＝預設的 RTX 3090 參數。</param>
+    public SimulatedProvider(WorkloadScript? script = null, double roomTemperature = 26, int seed = 42, double startOffsetSeconds = 0, GpuThermalPlant? gpu = null)
     {
         _script = script ?? WorkloadScript.Demo;
         _room = roomTemperature;
         _caseAmbient = roomTemperature + 2;
         _rng = new Random(seed);
         ScriptTime = startOffsetSeconds;
+        Gpu = gpu ?? new GpuThermalPlant();
         Gpu.Ambient = _caseAmbient;
         Cpu.Ambient = _caseAmbient;
     }
@@ -41,7 +43,7 @@ public sealed class SimulatedProvider : IHardwareProvider
 
     public bool IsActive => _opened;
 
-    public GpuThermalPlant Gpu { get; } = new();
+    public GpuThermalPlant Gpu { get; }
 
     public CpuThermalPlant Cpu { get; } = new();
 

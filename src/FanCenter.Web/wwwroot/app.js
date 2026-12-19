@@ -843,7 +843,7 @@
     $('#fan-more').hidden = withConstraints.length === 0;
     $('#fan-details').innerHTML = withConstraints.map(f => `<h4>${esc(f.name)}</h4>`
       + '<div class="table-wrap"><table><thead><tr><th>溫度條件</th><th class="num">目前</th><th class="num">預測</th><th class="num">目標</th><th class="num">臨界</th><th class="num">需求</th></tr></thead><tbody>'
-      + f.smart.constraints.map(c => `<tr class="${c.governing ? 'governing' : ''}"><td class="name">${esc(c.name)}${c.governing ? ' <span class="chip c-teal">主導</span>' : ''}${c.stale ? ' <span class="chip c-mute">讀不到</span>' : ''}</td>`
+      + f.smart.constraints.map(c => `<tr class="${c.governing ? 'governing' : ''}"><td class="name">${esc(c.name)}${c.governing ? ' <span class="chip c-teal">主導</span>' : ''}${c.stale ? ' <span class="chip c-mute">讀不到</span>' : ''}${c.correction >= 0.5 ? ` <span class="chip c-amber" title="實測溫度比學到的模型高，已自動調高預測並降低模型可信度">修正 +${c.correction.toFixed(1)}°C</span>` : ''}</td>`
         + `<td class="num">${val(c.temperature, '°C')}</td><td class="num">${val(c.predicted, '°C')}</td><td class="num">${val(c.target, '°C')}</td><td class="num">${val(c.critical, '°C')}</td><td class="num">${pct(c.demand)}</td></tr>`).join('')
       + '</tbody></table></div>').join('');
   }
@@ -903,6 +903,7 @@
       const rowTone = f.emergency ? 'c-red' : gov && gov.temperature > gov.target + 1 ? 'c-amber' : 'c-teal';
       const note = f.emergency ? '臨界保護'
         : f.smart?.saturated ? '已達轉速上限'
+        : gov?.correction >= 0.5 ? `模型修正 +${gov.correction.toFixed(1)}°C`
         : !gov || gov.modelSamples === 0 ? '先驗模型'
         : gov.modelConfidence < 0.05 ? '模型學習中'
         : `模型 ${Math.round(gov.modelConfidence * 100)}%`;

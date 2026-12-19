@@ -115,7 +115,8 @@ public sealed record StatusReport(
             Finite(c.ModelConfidence),
             c.ModelSamples,
             c.Governing,
-            c.Stale)).ToList();
+            c.Stale,
+            Finite(c.Correction))).ToList();
         string? governingName = null;
         if (smart.GoverningSensorId is { } id)
         {
@@ -263,7 +264,8 @@ public sealed record StatusConstraint(
     double? ModelConfidence,
     int ModelSamples,
     bool Governing,
-    bool Stale);
+    bool Stale,
+    double? Correction = null);
 
 public sealed record StatusPowerLimit(
     string Id,
