@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-14，對應 v1.6.0（`5f64858`，狀態網頁）
+- 最後更新：2026-12-19，對應 v1.6.1（`c25a46e`，同卡風扇同步、模型依實測修正）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -42,7 +42,7 @@
 - Release 的附件（v1.6.0 起）：`FanCenter.exe`，以及 `FanCenter.Web-<版本>.zip`（`publish\web` 的內容加上 `tools\install-web.ps1`，放在 zip 的根目錄；安裝腳本發現旁邊有 `FanCenter.Web.exe` 就直接用它所在的資料夾）。
 
 - 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
-- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個）。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個，v1.6.1 是 252 個）。
 - **發佈前確認執行檔內含的 .NET 版本**：單一執行檔會內含「建置用的 SDK 所知道的最新 .NET 9 修補版」，SDK 太舊就會包進舊的執行環境。第二台測試機的 SDK 9.0.304 只知道 9.0.8，v1.4.0 是加上 `-p:RuntimeFrameworkVersion=9.0.23`（當時 NuGet 上最新的 9.0 修補版，和 v1.3.0 相同）重新發佈的。檢查方式：在執行檔裡搜尋 `runtimepack.Microsoft.NETCore.App.Runtime.win-x64/` 後面的版本。不要把版本寫死在發佈設定檔，否則以後會被釘在舊版。
 
 ---
@@ -75,6 +75,8 @@
 | `07e219d` | | 狀態網頁改成與桌面程式相同的 HUD 外觀：弧形儀表、旋轉的風扇、發光數據條（細節見下） |
 | `a145355` | | 狀態網頁：首頁引用的 app.js／app.css 加內容雜湊（Cloudflare 會把 .js／.css 的瀏覽器快取改成 4 小時，細節見下） |
 | `5f64858` | v1.6.0 | 版本 1.6.0：狀態網頁的發布版 |
+| `4f5fd1f` | | 智慧控溫：同一張顯示卡的風扇同步、模型依實測修正、接近目標時預測不往下拉（細節見下） |
+| `c25a46e` | v1.6.1 | 版本 1.6.1：同卡風扇同步與模型修正的發布版 |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -175,6 +177,40 @@
 - **歷史**：30 分鐘的原始資料 + 24 小時的每分鐘平均／最低／最高；溫度角色、電壓、風扇、功耗這些重要序列每 30 分鐘與停止時存成 `history.json.gz`。
 - 測試：`StatusReportTests`（4 個）。網頁服務沒有單元測試，用實機與無頭 Edge 驗證（見〈5.〉〈7.〉）。
 
+### 同卡風扇同步與模型修正（`4f5fd1f`，v1.6.1）的內容與脈絡
+
+提案、模擬數據與排除的做法寫在 `sdd/archive/2026-12-19-gpu-fan-sync-model-correction/`，這裡只記重點。
+
+- **使用者問題（2026-12-19）**：「現在溫度很高，不是應該要全速運轉了嗎？」
+  - 環境：開發機外接 RTX 3090，見〈6.〉。目標溫度是使用者自己調高的（熱點 90°C），並明確要求維持。
+  - 智慧控溫本來就是把溫度控制在目標，不是「熱就全速」。這點要先跟使用者說清楚，不能動目標。
+- **三個原因**：
+  1. **學到的熱點模型太樂觀，可信度卻是 1.00。**
+     - 230 W、兩個風扇 30% 時，模型預測穩態 76–80°C，實際超過 92°C。
+     - 一次負載開始後，熱點 54→92°C，兩個風扇停在 30%，約 95°C 才加速；之後 94–97°C 約 6 分鐘。
+     - 推測的原因（沒有證實）：LLM 推論的功耗一陣一陣的，過不了準穩態偵測，模型幾乎只從閒置學。
+  2. **同一張卡的兩個風扇各有各的模型與積分。**
+     - 338 W、熱點 90°C 時，風扇 1 在 92–100%，風扇 2 只有 48–62%。
+     - 原本的同步只處理 `DeviceKind.Laptop`。
+     - 功耗調節要「全部智慧控溫風扇都飽和」才動作，所以也被風扇 2 卡住。
+  3. 接近目標時，模型「等一下就會降溫」的預測把需求往下拉。
+- **修正**：
+  - **`ControlEngine.UpdateSameCardSync`**：同一張顯示卡的智慧控溫風扇，互相以對方上一週期「自己的需求」當最低轉速。
+    - 沿用筆電同步的 `SyncFloor`／`FollowDuty` 機制，但不設 `SyncActive`、不產生 `FanSyncState`。`FanRuntime.SyncLabel` 只用在狀態文字。
+    - 跟隨到上限算飽和（`followingAtMax`）。「風扇已達上限仍高於目標」的提醒只由不在跟隨的風扇發出。
+  - **`SmartFanController.UpdateCorrection`**：計算模型修正量 `Correction`，用在穩態、前饋、預測權重與回報的可信度。
+    - 只在溫度高過「模型穩態＋修正」而且持續上升時增加，所以準確的模型不會被修正。
+    - **`FanLag` 是關鍵**：沒有它時，風扇一加速，模型穩態馬上變低，溫度卻還沒降，這段落差會被當成「模型太樂觀」，形成正回饋。模擬中修正從 12°C 一路跑到 19°C。
+    - 用平滑的參考轉速也不行：模型準確時仍有約 3°C 的假修正。
+    - 修正量只在記憶體中，不寫進 `models.json`。
+  - **`NoPullBand`**：溫度在目標 2°C 以內、而且沒有在下降時，預測不低於目前溫度。
+- **代價**：突發負載時風扇的變動量比 v1.6.0 多。模擬的穩定負載約 250，原本 120–150；LLM 約 1000，原本 620–770。
+- **測試**：
+  - `ModelCorrectionTests`（5 個）
+  - `EngineTests.FansOnTheSameGraphicsCardRunTogether`
+  - `OptimisticModelRegressionTests`：外接卡的熱模型、LLM 突發負載、合成的樂觀模型。這個測試在 v1.6.0 上失敗：熱點 97.1°C、230 秒超過 92°C、兩個風扇平均相差 9.5%。
+- **怎麼用實機的模型重現**：見〈7.〉。
+
 ---
 
 ## 4. Minisforum AI X1 Pro 硬體知識
@@ -265,31 +301,42 @@
 | 2026-12-14 | 開發機：HUD 外觀（`07e219d`，測試執行個體讀實機的本機 API） | 無頭 Edge 1440／1024／390 寬：6 個弧形儀表（GPU 核心、CPU 封裝、DIMM ×2、SSD ×2）與 2 個風扇；數值、目標三角形、預測點、臨界區段的位置正確；扇葉角度持續改變，弧線 `stroke-dasharray` 與光點 `transform` 隨數值更新；窄螢幕改單欄、沒有水平捲動；滑過趨勢圖有提示框；除了登入前那一次 401 沒有主控台錯誤 |
 | 2026-12-14 | 同上：經 Cloudflare 的快取 | 伺服器對 app.js 送 `no-cache`，經 Cloudflare 後變成 `max-age=14400`（`cf-cache-status` MISS／REVALIDATED），HTML 維持 `no-cache`。加內容雜湊（`a145355`）後首頁引用 `app.js?v=…`、`app.css?v=…`：帶版本的網址 200、HEAD 200、Brotli 壓縮、CSP 照舊 |
 | 2026-12-14 | 開發機從本機建置換成 v1.6.0 Release 檔案（FanCenter 與狀態網頁服務；中間裝過未發佈的 `688c830`、`e7ae2c9` 建置） | 本機 Release 建置 0 警告、245 個測試通過；GitHub 附件下載回來的 SHA-256 與 digest 相符，ProductVersion `1.6.0+5f64858`，內含 .NET 9.0.23；網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留；`--exit` 1 秒內結束、兩張轉速表寫回 BIOS 預設（EC 重試 61 次）；排程啟動後本機狀態 API 立即啟動，11 秒內主風扇、副風扇都取得控制，沒有警告；外部經 Cloudflare 讀到兩邊都是 `1.6.0+5f64858`、11 個裝置，`http://` 仍 308 |
+| 2026-12-19 | 開發機（外接 RTX 3090）：診斷智慧控溫轉速不足（唯讀：狀態網頁的歷史、`/api/status`、`config.json`、`models.json`） | 感測正常。三個原因見〈3.〉的「同卡風扇同步與模型修正」。另外熱點比核心高 24–26°C（有「熱點溫差過大」警示），可能是導熱材料的問題，不在程式範圍 |
+| 2026-12-19 | 開發機從 v1.6.0 更新成 v1.6.1（FanCenter 與狀態網頁服務） | 本機 Release 建置 0 警告、252 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.6.1+c25a46e`，內含 .NET 9.0.23。`--exit` 1 秒內結束：兩張轉速表寫回 BIOS 預設，兩個 GPU 風扇交還驅動，3090 功耗上限還原為 350 W（v1.6.0 這次跑了約 18 小時 45 分，EC 重試 1006 次）。排程啟動後本機狀態 API 立即啟動，11 秒內 4 個風扇都取得控制，沒有警告。`/api/status` 有 12 個裝置，溫度條件有 `correction`（閒置時是 0）。`config.json` 在取得控制時被寫回（既有行為），內容和更新前相同。網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留。外部經 Cloudflare 讀到兩邊都是 `1.6.1+c25a46e`；首頁引用新的 `app.js?v=0565daaba6e3`；沒帶金鑰 401；`http://` 仍 308 |
 
 ---
 
 ## 6. 開發機部署現況（AI X1 Pro）
 
-- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。2026-12-14 11:20 起是 v1.6.0 的 Release 檔案（`1.6.0+5f64858`，SHA-256 `2a2a56e770f8ff22f7e057e3ac8e63030dd6bedb32dd24670152e97e3d7e51d9`，與 GitHub 附件相同，內含 .NET 9.0.23）。之前是 v1.5.0 的官方 Release 檔案（SHA-256 `2818019b054dae6d06a3d49cf63d3fef136d342ef587173a9aff22a59a6cc82a`）。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - **還原成 v1.5.0**：`gh release download v1.5.0` 或工作目錄 `publish\status-web\rollback\` 的 `FanCenter-1.5.0.exe`（另有加狀態 API 之前的 `config.json` 備份；`publish\` 不進 git）。照下面的更新步驟 5、6 換回去即可；v1.5.0 會忽略 `config.json` 多出來的兩個設定，狀態網頁會顯示「讀不到 FanCenter」。
+- **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
+- **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
+  - 2026-12-19 09:41 起是 v1.6.1 的 Release 檔案：`1.6.1+c25a46e`，SHA-256 `8abfd716ba6068ae64965031f4ca50cddeb937aaa09be4563c818bbeb2e4c85d`，與 GitHub 附件相同，內含 .NET 9.0.23。
+  - 之前是 v1.6.0 的 Release 檔案（SHA-256 `2a2a56e770f8ff22f7e057e3ac8e63030dd6bedb32dd24670152e97e3d7e51d9`）。
+  - **還原成 v1.6.0**：用 `gh release download v1.6.0` 或工作目錄 `publish\release-1.6.0\` 裡的檔案（`publish\` 不進 git），照下面的更新步驟 5、6 換回去。v1.6.0 的狀態 API 沒有 `correction` 欄位，網頁會直接不顯示修正。
+  - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.6.0（`1.6.0+5f64858`，從 Release 的 `FanCenter.Web-1.6.0.zip` 安裝），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.6.1（`1.6.1+c25a46e`，2026-12-19 從 Release 的 `FanCenter.Web-1.6.1.zip` 更新），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
   - 主風扇、副風扇：智慧模式，原本是平衡設定檔；2026-12-14 讀到的是「效能」設定檔（做狀態網頁的工作階段沒有動過設定；照規則不要自己改回）
   - CPU 功耗上限：智慧功耗調節
+  - 2026-12-19 讀到的狀態：
+    - 4 個風扇（主風扇、副風扇、3090 的兩個風扇）都是智慧模式、效能設定檔，3090 的兩個風扇最低 30%。
+    - 目標溫度是用偏移調高的：CPU 90°C、3090 熱點與記憶體接面 90°C、核心 89°C（臨界 90°C）、記憶體模組 65°C。設定檔最後一次修改是 2026-12-18 15:23，不知道是誰改的。
+    - CPU 與 GPU 的功耗上限都是智慧調節。
+    - **使用者 2026-12-19 明確要求維持 90°C，不要改。**
 - **X1Pro-FanControl**：它的登入排程已在 2026-12-09 依使用者要求刪除，由 FanCenter 取代。排程 XML 備份在使用者的家目錄，不在這個儲存庫。
   - 2026-12-09 16:57 FanCenter 正常結束（記錄沒寫原因；16:53、16:54 各有一筆等不到 `Global\Access_EC` 的警告）。17:09 另一個工作階段不知道 X1Pro-FanControl 已被取代（它自己的交接文件當時沒寫），用它的 `-Install` 把排程裝回去並啟動，到 12-10 07:51 都是它在控制副風扇。
   - 2026-12-10 07:51 經使用者同意，用 X1Pro-FanControl 的 `-Uninstall` 結束並移除排程（兩張風扇表先寫回 BIOS 預設），換成 v1.2.1 後用排程啟動 FanCenter。兩邊的交接文件現在都寫明了不要把 X1Pro-FanControl 裝回去。
-- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的；v1.6.0 是發佈者自己建置的同一個檔案，裝好後再比對 GitHub 附件的 SHA-256）：
+- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的；v1.6.0、v1.6.1 是發佈者自己建置的同一個檔案，裝好後再比對 GitHub 附件的 SHA-256）：
   1. `git fetch`；檢查新 commit 對硬體的影響（有沒有新的 EC／SMU 寫入、有沒有開啟 LHM Storage）
   2. 在本機建置，跑完全部測試
   3. `gh release download <tag> -R Cary5031/FanCenter -p FanCenter.exe -D <新的空資料夾>`
   4. 比對 SHA-256，確認 ProductVersion 的 commit 正確
   5. 執行 `"C:\Program Files\FanCenter\FanCenter.exe" --exit`，等行程結束
   6. 把新的執行檔複製進去，再 `Start-ScheduledTask FanCenter`
-  7. 看事件記錄：兩個風扇都出現「取得風扇控制」，而且沒有警告
+  7. 看事件記錄：每個風扇（外接 3090 之後是 4 個）都出現「取得風扇控制」，而且沒有警告
 
 ### 第二台測試機（MSI Prestige 16 筆電 + RTX 3090 外接顯示卡）
 
@@ -333,11 +380,24 @@
 - **狀態網頁的畫面檢查**：用無頭 Edge（`--headless --remote-debugging-port=<port>`）加上 Node 透過 CDP 登入、截圖（只有深色主題；手機用 `setDeviceMetricsOverride`）。金鑰用環境變數傳給腳本，不要印出來。另外開一個測試執行個體（`--Web:Port=8767 --Web:DataDirectory=<暫存資料夾>`）就不會動到正式服務的金鑰與歷史；把正式服務的 `history.json.gz` 複製進暫存資料夾，6／24 小時的圖才有資料。確認動畫：隔幾百毫秒讀兩次 `.spinner > g` 的 `transform` 與 `.gauge .arc` 的 `stroke-dasharray`（無頭模式的 `requestAnimationFrame` 很慢，只看有沒有變）。測試執行個體也會寫進事件記錄的 `FanCenterWeb` 來源（例如「已產生新的存取金鑰：<暫存資料夾>」），不是正式服務的訊息。
 - `dotnet build` 的輸出沒有 `wwwroot`，`FanCenter.Web` 要從 `dotnet publish` 的輸出執行；發佈時加 `-p:Version=…`，否則版本顯示 `Directory.Build.props` 的版本。
 - `sc.exe qc` 的輸出在 PowerShell 裡中文顯示名稱會變亂碼（字碼頁），實際沒問題；用 `(Get-Service FanCenterWeb).DisplayName` 確認。
+- **用實機學到的模型重現控溫問題**（v1.6.1 的做法，重播工具是暫時的、沒有留在專案）：
+  1. 把 `models.json` 複製到暫存資料夾，鍵改成模擬器的名稱。例如 `gpu:nvidia-geforce-rtx-3090#0/fan/1|gpu:nvidia-geforce-rtx-3090#0/temperature/2` 改成 `gpu:sim-rtx-3090#0/fan/1|gpu:sim-rtx-3090#0/hotspot`；`temperature/3` 對應 `memory`，`temperature/0` 對應 `core`。
+  2. 用 `new SimulatedProvider(script, gpu: new GpuThermalPlant { … })` 指定熱模型，再傳給 `SimulationBench.Run(..., models: new ModelStore(暫存檔), provider: …)`。外接卡的參數與 LLM 突發負載腳本見 `OptimisticModelRegressionTests`。
+  3. 使用者的 `models.json` 不能放進儲存庫。回歸測試用的是合成的模型。
+- `dotnet test` 指定單一專案時，`FanCenter.Core` 會建置到沒有 `x64` 的 `bin\Debug`（和方案的輸出路徑不同）。要從 `FanCenter.sln` 執行。
+- 控制器的改動要比較舊版行為時，可以用 `git worktree add <暫存資料夾> main` 開一份舊版，把同一個測試檔複製過去跑。做完用 `git worktree remove` 移除。
 
 ---
 
 ## 8. 未解決與待辦
 
+- **v1.6.1 的實機觀察（開發機）**：下一次 LLM 推論時，看這幾點：
+  - 熱點會不會長時間超過 92°C。
+  - 3090 的兩個風扇是否一起轉（狀態有「同卡風扇同步：跟隨 …」）。
+  - 模型修正量：模擬中約 8–15°C。
+  - 風扇變動會不會太吵。
+  - 如果修正量一直很大，表示模型在突發負載下學不到高功耗的工作點。可以考慮讓學習接受突發負載的資料（例如動態模型，或放寬準穩態偵測），或把修正量存檔。
+- 開發機的 3090 熱點比核心高 24–26°C（「熱點溫差過大」）。可能是導熱膏或導熱墊的問題，要不要處理由使用者決定。
 - 狀態網頁新增會變動的靜態檔時，要加進 `IndexPage.Assets`，否則經 Cloudflare 會被瀏覽器快取 4 小時。若想從根本解決，可以請使用者在 Cloudflare 把網域的 Browser Cache TTL 改成「Respect Existing Headers」（要使用者同意並自己操作）。
 - README 的 X1 Pro 說明裡 SMU PM table 版本的文字比程式碼的 `KnownPmTables` 舊（開發機是 0x5D000B，程式已支援），有空時更新。
 - 副風扇的選段溫度來源未確認（推測是 EC 0x05）。
