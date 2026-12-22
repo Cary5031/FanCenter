@@ -99,13 +99,14 @@ public sealed class NvmlProvider : IHardwareProvider, IProviderAlerts
                 gpu.Reasons = Add(device, "nvml/clock-reasons", "降頻原因 (NVML)", SensorKind.Other, SensorRole.GpuThrottleReasons, 1);
             }
 
-            // 顯示記憶體用量：LHM 在多張 NVIDIA 卡時會把第一張卡的數值套到每一張，改由 NVML 依卡讀取
+            // 顯示記憶體用量：LHM 在多張 NVIDIA 卡時會把第一張卡的數值套到每一張，改由 NVML 依卡讀取。
+            // 已用／總量標上角色，總覽的顯示卡卡片（桌面程式與狀態網頁）用它們顯示 VRAM 使用量
             gpu.MemoryApi = ProbeMemoryApi(handle);
             if (gpu.MemoryApi != MemoryApi.None)
             {
-                gpu.MemoryUsed = Add(device, "nvml/mem-used", "顯示記憶體已用 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
+                gpu.MemoryUsed = Add(device, "nvml/mem-used", "顯示記憶體已用 (NVML)", SensorKind.Data, SensorRole.GpuMemoryUsed, 1, "MB");
                 gpu.MemoryFree = Add(device, "nvml/mem-free", "顯示記憶體可用 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
-                gpu.MemoryTotal = Add(device, "nvml/mem-total", "顯示記憶體總量 (NVML)", SensorKind.Data, SensorRole.None, 10, "MB");
+                gpu.MemoryTotal = Add(device, "nvml/mem-total", "顯示記憶體總量 (NVML)", SensorKind.Data, SensorRole.GpuMemoryTotal, 1, "MB");
                 gpu.MemoryLoad = Add(device, "nvml/mem-load", "顯示記憶體使用率 (NVML)", SensorKind.Load, SensorRole.None, 10);
             }
 

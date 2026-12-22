@@ -41,6 +41,10 @@ public static class Ui
     public static string Num(double? value, string format = "0") =>
         value is double v && double.IsFinite(v) ? v.ToString(format, Inv) : "--";
 
+    /// <summary>容量換算成 GB（感測器的單位可能是 MB 或 GB）。</summary>
+    public static double? Gigabytes(double? value, string? unit) =>
+        value is double v && double.IsFinite(v) ? (string.Equals(unit, "MB", StringComparison.OrdinalIgnoreCase) ? v / 1024 : v) : null;
+
     public static string ProfileName(AcousticProfile profile) => profile switch
     {
         AcousticProfile.Quiet => "靜音",

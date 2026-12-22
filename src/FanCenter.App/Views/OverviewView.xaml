@@ -6,7 +6,7 @@
     <UserControl.Resources>
         <!-- 卡片右側的數據列 -->
         <DataTemplate x:Key="MetricRow">
-            <Grid Margin="0,0,0,9">
+            <Grid Margin="0,0,0,9" Background="Transparent" ToolTip="{Binding Tip}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

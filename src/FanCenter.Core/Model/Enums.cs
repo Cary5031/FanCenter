@@ -64,6 +64,21 @@ public enum SensorRole
 
     /// <summary>記憶體模組（DIMM／SODIMM）上的溫度感測器（DDR5 SPD Hub、DDR4 TSOD）。</summary>
     MemoryModuleTemperature,
+
+    /// <summary>
+    /// 顯示記憶體（專用）已用量，單位看感測器（NVML、LHM 都是 MB）。
+    /// 獨立顯示卡是卡上的 VRAM；內建顯示晶片是 BIOS 從系統記憶體劃出來的固定區域（UMA）。
+    /// </summary>
+    GpuMemoryUsed,
+
+    /// <summary>顯示記憶體（專用）總量。</summary>
+    GpuMemoryTotal,
+
+    /// <summary>從系統記憶體借用的共用 GPU 記憶體已用量（Windows D3D 統計，和工作管理員相同）。</summary>
+    GpuSharedMemoryUsed,
+
+    /// <summary>共用 GPU 記憶體的上限（Windows D3D 統計；NVIDIA 顯示卡 LHM 沒有提供）。</summary>
+    GpuSharedMemoryTotal,
 }
 
 public static class SensorUnits
@@ -105,6 +120,10 @@ public static class SensorRoleNames
         SensorRole.StorageTemperature => "儲存裝置",
         SensorRole.GpuPowerState => "電源狀態",
         SensorRole.MemoryModuleTemperature => "記憶體模組",
+        SensorRole.GpuMemoryUsed => "顯示記憶體已用",
+        SensorRole.GpuMemoryTotal => "顯示記憶體總量",
+        SensorRole.GpuSharedMemoryUsed => "共用記憶體已用",
+        SensorRole.GpuSharedMemoryTotal => "共用記憶體上限",
         _ => "",
     };
 }

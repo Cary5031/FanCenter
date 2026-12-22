@@ -16,6 +16,7 @@
     CpuTemperature: 'CPU 溫度', CpuPower: 'CPU 功耗', CpuLoad: 'CPU 負載', GpuCoreTemperature: 'GPU 核心', GpuHotSpotTemperature: 'GPU 熱點',
     GpuMemoryTemperature: '顯示記憶體', GpuPower: 'GPU 功耗', GpuLoad: 'GPU 負載', GpuMemoryControllerLoad: '記憶體控制器', GpuThrottleReasons: '降頻原因',
     SystemTemperature: '系統溫度', StorageTemperature: '儲存裝置', GpuPowerState: '電源狀態', MemoryModuleTemperature: '記憶體模組',
+    GpuMemoryUsed: '顯示記憶體已用', GpuMemoryTotal: '顯示記憶體總量', GpuSharedMemoryUsed: '共用記憶體已用', GpuSharedMemoryTotal: '共用記憶體上限',
   };
   const SEVERITY = { Critical: ['c-red', '■', '嚴重'], Warning: ['c-amber', '▲', '警告'], Info: ['c-cyan', '●', '訊息'] };
   const RANGE_TEXT = { 600: '10 分鐘', 1800: '30 分鐘', 21600: '6 小時', 86400: '24 小時' };
@@ -25,7 +26,7 @@
     CpuTemperature: '#00ffc6', GpuCoreTemperature: '#00e5ff', GpuHotSpotTemperature: '#ff8a4c', GpuMemoryTemperature: '#9b7cff',
     SystemTemperature: '#5ab4ff', MemoryModuleTemperature: '#f472d0', StorageTemperature: '#a3e635',
   };
-  const BAR = { power: '#ffb547', cpuLoad: '#00ffc6', core: '#00e5ff', memCtrl: '#9b7cff', duty: '#c9ddee', system: '#5ab4ff', memory: '#9b7cff', storage: '#a3e635' };
+  const BAR = { power: '#ffb547', cpuLoad: '#00ffc6', core: '#00e5ff', memCtrl: '#9b7cff', duty: '#c9ddee', system: '#5ab4ff', memory: '#9b7cff', storage: '#a3e635', vram: '#f472d0', shared: '#5ab4ff' };
   // 沒有智慧控溫條件時，用桌面程式各角色的預設臨界溫度畫紅色區段
   const DEFAULT_CRITICAL = {
     GpuHotSpotTemperature: 102, GpuMemoryTemperature: 106, GpuCoreTemperature: 90, CpuTemperature: 98,
@@ -114,6 +115,10 @@
   const ms = iso => (iso ? Date.parse(iso) : NaN);
   const finite = v => v != null && Number.isFinite(v);
   const clamp01 = v => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
+  // 容量換算成 GB（感測器的單位可能是 MB 或 GB）
+  const gigabytes = s => (finite(s?.value) ? (s.unit === 'MB' ? s.value / 1024 : s.value) : null);
+  const VRAM_TIP = '專用顯示記憶體：獨立顯示卡是卡上的 VRAM；內建顯示晶片是 BIOS 從系統記憶體劃出來的固定區域。';
+  const SHARED_TIP = '共用 GPU 記憶體：顯示晶片從系統記憶體借用的部分（Windows 統計，和工作管理員相同）。';
 
   // 風扇轉速表、需求是整數百分比，不顯示小數
   const pct = v => (finite(v) ? `${Math.round(v)}%` : '—');
@@ -594,10 +599,11 @@
   }
 
   // ───────── HUD 元件：數據列＋發光橫條 ─────────
+  // bar: false 時不畫橫條（例如沒有上限可比的數值）
   function metricHtml(m) {
     return `<div class="metric" data-m="${esc(m.key)}"><div class="m-top"><span class="m-label">${esc(m.label)}</span>`
       + `<span class="m-right"><span class="m-detail"></span><span class="m-val"></span><span class="m-unit">${esc(m.unit ?? '')}</span></span></div>`
-      + '<div class="gbar" aria-hidden="true"><div class="fill"></div><div class="mark" hidden></div></div></div>';
+      + (m.bar === false ? '' : '<div class="gbar" aria-hidden="true"><div class="fill"></div><div class="mark" hidden></div></div>') + '</div>';
   }
 
   function setMetric(el, m) {
@@ -611,10 +617,13 @@
 
     const value = $('.m-val', el);
     if (value) value.textContent = m.text ?? short(m.value, m.unit);
-    $('.fill', el).style.width = `${(clamp01(m.ratio) * 100).toFixed(1)}%`;
+    const fill = $('.fill', el);
+    if (fill) fill.style.width = `${(clamp01(m.ratio) * 100).toFixed(1)}%`;
     const mark = $('.mark', el);
-    mark.hidden = !finite(m.mark);
-    if (finite(m.mark)) mark.style.left = `${(clamp01(m.mark) * 100).toFixed(1)}%`;
+    if (mark) {
+      mark.hidden = !finite(m.mark);
+      if (finite(m.mark)) mark.style.left = `${(clamp01(m.mark) * 100).toFixed(1)}%`;
+    }
     el.title = m.title ?? '';
   }
 
@@ -673,6 +682,31 @@
       if (load) metrics.push({ key: 'load', label: '核心負載', value: load.value, unit: '%', ratio: load.value / 100, color: BAR.core });
       const mc = by('GpuMemoryControllerLoad');
       if (mc) metrics.push({ key: 'mc', label: '記憶體控制器', value: mc.value, unit: '%', ratio: mc.value / 100, color: BAR.memCtrl });
+
+      // 顯示記憶體與共用記憶體（和工作管理員的「專用／共用 GPU 記憶體」相同）
+      const vram = by('GpuMemoryUsed');
+      if (vram) {
+        const total = by('GpuMemoryTotal');
+        const used = gigabytes(vram);
+        const all = gigabytes(total);
+        const pct = finite(used) && finite(all) && all > 0 ? used / all * 100 : null;
+        metrics.push(total
+          ? { key: 'vram', label: '顯示記憶體', value: pct, unit: '%', detail: pct == null ? null : `${short(used, 'GB')} / ${fixed(all, 0)} GB`, ratio: (pct ?? 0) / 100, color: BAR.vram, title: VRAM_TIP }
+          : { key: 'vram', label: '顯示記憶體', value: used, unit: 'GB', bar: false, color: BAR.vram, title: VRAM_TIP });
+      }
+
+      const shared = by('GpuSharedMemoryUsed');
+      if (shared) {
+        const limit = by('GpuSharedMemoryTotal');
+        const used = gigabytes(shared);
+        const cap = gigabytes(limit);
+        metrics.push({
+          key: 'shared', label: '共用記憶體', value: used, unit: 'GB', detail: finite(cap) ? `上限 ${fixed(cap, 0)} GB` : null,
+          ratio: finite(used) && finite(cap) && cap > 0 ? used / cap : 0, bar: !!limit, color: BAR.shared,
+          title: SHARED_TIP + (limit ? '' : '驅動沒有提供上限，所以不畫橫條。'),
+        });
+      }
+
       const fan = d.fans[0];
       if (fan) {
         const duty = fan.dutyPercent ?? fan.commandedPercent;
@@ -753,7 +787,8 @@
       if (!c.gauges.length || !c.metrics.length) c.layout = 'stacked';
     }
 
-    const key = JSON.stringify(cards.map(c => [c.id, c.title, c.code, c.layout, c.gauges.map(g => [g.key, g.label]), c.metrics.map(m => [m.key, m.label])]));
+    // 單位與有沒有橫條寫在結構裡，改變時也要重建
+    const key = JSON.stringify(cards.map(c => [c.id, c.title, c.code, c.layout, c.gauges.map(g => [g.key, g.label]), c.metrics.map(m => [m.key, m.label, m.unit, m.bar !== false])]));
     if (key !== store.key) {
       store.key = key;
       host.innerHTML = cards.map(cardHtml).join('');

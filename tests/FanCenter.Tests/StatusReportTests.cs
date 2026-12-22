@@ -93,6 +93,38 @@ public sealed class StatusReportTests : IDisposable
     }
 
     [Fact]
+    public void GpuReportsMemoryUsageOncePerRole()
+    {
+        using var hub = new HardwareHub(new IHardwareProvider[] { new SimulatedProvider() }, NullLog.Instance);
+        var engine = CreateEngine(hub);
+        engine.Initialize();
+        var t0 = DateTime.UtcNow;
+        EngineSnapshot? snapshot = null;
+        for (var t = 1; t <= 3; t++)
+        {
+            snapshot = engine.Step(t0.AddSeconds(t));
+        }
+
+        var report = StatusReport.Build(engine.Layout, snapshot, engine.Config, App);
+        var gpu = report.Devices.Single(d => d.Id == SimulationBench.GpuId);
+
+        // 狀態網頁依角色取第一個感測器，所以每個角色在一張卡上只能有一個
+        var memoryRoles = new[] { SensorRole.GpuMemoryUsed, SensorRole.GpuMemoryTotal, SensorRole.GpuSharedMemoryUsed, SensorRole.GpuSharedMemoryTotal };
+        Assert.All(memoryRoles, role => Assert.True(gpu.Sensors.Count(s => s.Role == role) <= 1, $"{role} 重複"));
+
+        var used = gpu.Sensors.Single(s => s.Role == SensorRole.GpuMemoryUsed);
+        var total = gpu.Sensors.Single(s => s.Role == SensorRole.GpuMemoryTotal);
+        var shared = gpu.Sensors.Single(s => s.Role == SensorRole.GpuSharedMemoryUsed);
+        Assert.Equal("MB", used.Unit);
+        Assert.Equal("MB", total.Unit);
+        Assert.Equal("MB", shared.Unit);
+        Assert.NotNull(used.Value);
+        Assert.InRange(used.Value!.Value, 1, total.Value!.Value);
+        Assert.True(shared.Value > 0);
+        Assert.DoesNotContain(gpu.Sensors, s => s.Role == SensorRole.GpuSharedMemoryTotal);
+    }
+
+    [Fact]
     public void BeforeFirstTickValuesAreNull()
     {
         using var hub = new HardwareHub(new IHardwareProvider[] { new SimulatedProvider() }, NullLog.Instance);

@@ -17,7 +17,13 @@ public sealed class SimulatedProvider : IHardwareProvider
     private DateTime _last = DateTime.MinValue;
     private double _caseAmbient;
 
+    private const double VramTotalMb = 24576;
+
     private Sensor _gCore = null!, _gHot = null!, _gMem = null!, _gPower = null!, _gLoad = null!, _gMemLoad = null!, _gReasons = null!;
+    private Sensor _gVramUsed = null!, _gVramTotal = null!, _gSharedUsed = null!;
+
+    // 顯示記憶體用量（MB）：不取亂數，閉迴路測試的雜訊順序才不會變
+    private double _vramMb = double.NaN, _sharedMb = double.NaN;
     private Sensor _cTemp = null!, _cPower = null!, _cLoad = null!, _sysTemp = null!;
     private SimFanChannel _gpuFan1 = null!, _gpuFan2 = null!, _cpuFan = null!, _case1 = null!, _case2 = null!;
     private SimPowerLimitChannel _gpuLimit = null!;
@@ -65,6 +71,11 @@ public sealed class SimulatedProvider : IHardwareProvider
         _gLoad = Add(gpu, "load", "GPU Core", SensorKind.Load, SensorRole.GpuLoad);
         _gMemLoad = Add(gpu, "mem-load", "GPU Memory Controller", SensorKind.Load, SensorRole.GpuMemoryControllerLoad);
         _gReasons = Add(gpu, "reasons", "降頻原因", SensorKind.Other, SensorRole.GpuThrottleReasons);
+        _gVramUsed = Add(gpu, "vram-used", "顯示記憶體已用", SensorKind.Data, SensorRole.GpuMemoryUsed, "MB");
+        _gVramTotal = Add(gpu, "vram-total", "顯示記憶體總量", SensorKind.Data, SensorRole.GpuMemoryTotal, "MB");
+
+        // 共用記憶體和實際的 NVIDIA 卡一樣只有已用量（LHM 沒有提供上限）
+        _gSharedUsed = Add(gpu, "shared-used", "共用記憶體已用", SensorKind.Data, SensorRole.GpuSharedMemoryUsed, "MB");
         var f1Rpm = Add(gpu, "fan1-rpm", "GPU Fan 1", SensorKind.Fan, SensorRole.None);
         var f2Rpm = Add(gpu, "fan2-rpm", "GPU Fan 2", SensorKind.Fan, SensorRole.None);
         var f1Duty = Add(gpu, "fan1-duty", "GPU Fan 1", SensorKind.Control, SensorRole.None);
@@ -105,9 +116,9 @@ public sealed class SimulatedProvider : IHardwareProvider
         return fan;
     }
 
-    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role)
+    private Sensor Add(Device device, string key, string name, SensorKind kind, SensorRole role, string? unit = null)
     {
-        var sensor = new Sensor($"{device.Id}/{key}", name, kind, device, Name) { Role = role, RolePriority = 1 };
+        var sensor = new Sensor($"{device.Id}/{key}", name, kind, device, Name) { Role = role, RolePriority = 1, CustomUnit = unit };
         device.Sensors.Add(sensor);
         return sensor;
     }
@@ -129,6 +140,23 @@ public sealed class SimulatedProvider : IHardwareProvider
         Gpu.CoreLoad = Math.Clamp(phase.GpuCore + (phase.GpuCore > 0.2 ? jitter : 0), 0, 1);
         Gpu.MemLoad = Math.Clamp(phase.GpuMemory + (phase.GpuMemory > 0.2 ? jitter * 0.5 : 0), 0, 1);
         Cpu.Load = Math.Clamp(phase.Cpu + ((_rng.NextDouble() - 0.5) * 0.2 * phase.Cpu), 0, 1);
+
+        // 有負載時像是載入了模型：顯示記憶體從約 1.1 GB 升到約 21.5 GB，共用記憶體約 6 GB，變化比負載慢。
+        // 取核心與記憶體控制器負載較高的一個（LLM 推論主要吃記憶體頻寬）
+        var busy = Math.Clamp(Math.Max(Gpu.CoreLoad, Gpu.MemLoad), 0, 1);
+        var vramTarget = 1100 + (20400 * busy);
+        var sharedTarget = 260 + (5800 * busy);
+        if (double.IsNaN(_vramMb))
+        {
+            _vramMb = vramTarget;
+            _sharedMb = sharedTarget;
+        }
+        else
+        {
+            var k = 1 - Math.Exp(-dt / 15.0);
+            _vramMb += (vramTarget - _vramMb) * k;
+            _sharedMb += (sharedTarget - _sharedMb) * k;
+        }
 
         var gpuAuto = Interp(Gpu.Core, StockGpuCurve);
         Gpu.FanDuty = (_gpuFan1.Effective(gpuAuto) + _gpuFan2.Effective(gpuAuto)) / 200.0;
@@ -171,6 +199,9 @@ public sealed class SimulatedProvider : IHardwareProvider
         }
 
         _gReasons.SetValue(reasons, nowUtc);
+        _gVramUsed.SetValue(Math.Round(_vramMb), nowUtc);
+        _gVramTotal.SetValue(VramTotalMb, nowUtc);
+        _gSharedUsed.SetValue(Math.Round(_sharedMb), nowUtc);
         PublishFan(_gpuFan1, Gpu.EffectiveDuty * 100, Gpu.Rpm, nowUtc);
         PublishFan(_gpuFan2, Gpu.EffectiveDuty * 100, Gpu.Rpm * 0.98, nowUtc);
 

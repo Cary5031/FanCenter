@@ -243,6 +243,17 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
             }));
         }
 
+        // 顯示記憶體與共用記憶體（和工作管理員的「專用／共用 GPU 記憶體」相同）
+        if (gpu.Role(SensorRole.GpuMemoryUsed) is { } vramUsed)
+        {
+            card.Metrics.Add(VramMetric(vramUsed, gpu.Role(SensorRole.GpuMemoryTotal)));
+        }
+
+        if (gpu.Role(SensorRole.GpuSharedMemoryUsed) is { } sharedUsed)
+        {
+            card.Metrics.Add(SharedMemoryMetric(sharedUsed, gpu.Role(SensorRole.GpuSharedMemoryTotal)));
+        }
+
         if (fans.Count > 0)
         {
             card.Metrics.Add(new MetricViewModel("風扇", "%", Ui.DutyColor, s =>
@@ -292,6 +303,44 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         };
 
         return card;
+    }
+
+    private const string VramTip = "專用顯示記憶體：獨立顯示卡是卡上的 VRAM；內建顯示晶片是 BIOS 從系統記憶體劃出來的固定區域。";
+
+    /// <summary>顯示記憶體（專用）：有總量時顯示百分比與「已用 / 總量」，沒有總量時只顯示已用 GB。</summary>
+    private static MetricViewModel VramMetric(SensorInfo used, SensorInfo? total)
+    {
+        if (total is null)
+        {
+            return new MetricViewModel("顯示記憶體", "GB", Ui.ModuleColor,
+                s => new MetricValue(Ui.Num(Ui.Gigabytes(s.Value(used.Id), used.Unit), "0.0")), showBar: false) { Tip = VramTip };
+        }
+
+        return new MetricViewModel("顯示記憶體", "%", Ui.ModuleColor, s =>
+        {
+            var gb = Ui.Gigabytes(s.Value(used.Id), used.Unit);
+            var all = Ui.Gigabytes(s.Value(total.Id), total.Unit);
+            if (gb is not double u || all is not double t || t <= 0)
+            {
+                return new MetricValue(Ui.Num(null));
+            }
+
+            var percent = 100 * u / t;
+            return new MetricValue(Ui.Num(percent), $"{Ui.Num(u, "0.0")} / {Ui.Num(t)} GB", percent);
+        }) { Tip = VramTip };
+    }
+
+    /// <summary>共用 GPU 記憶體：顯示已用 GB；有上限時附上限並畫橫條（NVIDIA 顯示卡沒有上限，不畫橫條）。</summary>
+    private static MetricViewModel SharedMemoryMetric(SensorInfo used, SensorInfo? total)
+    {
+        var tip = "共用 GPU 記憶體：顯示晶片從系統記憶體借用的部分（Windows 統計，和工作管理員相同）。"
+                  + (total is null ? "驅動沒有提供上限，所以不畫橫條。" : string.Empty);
+        return new MetricViewModel("共用記憶體", "GB", Ui.SystemColor, s =>
+        {
+            var u = Ui.Gigabytes(s.Value(used.Id), used.Unit);
+            var t = total is null ? null : Ui.Gigabytes(s.Value(total.Id), total.Unit);
+            return new MetricValue(Ui.Num(u, "0.0"), t is double cap ? $"上限 {Ui.Num(cap)} GB" : string.Empty, u, t is double max && max > 0 ? max : 100);
+        }, showBar: total is not null) { Tip = tip };
     }
 
     private DeviceCardViewModel? BuildCpuCard(HardwareLayout layout)
@@ -940,6 +989,9 @@ public sealed partial class MetricViewModel : ObservableObject
     public Color Accent { get; }
 
     public bool ShowBar { get; }
+
+    /// <summary>滑鼠停在這一行時的說明（null 時沒有提示）。</summary>
+    public string? Tip { get; init; }
 
     public void Update(EngineSnapshot snapshot)
     {

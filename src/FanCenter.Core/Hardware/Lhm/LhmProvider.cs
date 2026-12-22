@@ -392,6 +392,21 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
     internal static bool IsNvidiaMemoryTotal(string name) =>
         name.Trim().ToLowerInvariant() is "gpu memory" or "gpu memory free" or "gpu memory used" or "gpu memory total";
 
+    /// <summary>
+    /// 顯示卡記憶體用量感測器的角色。專用記憶體只認驅動回報的「GPU Memory Used／Total」
+    /// （AMD 內顯就是 BIOS 劃出的 UMA 區；NVIDIA 的這組在多卡時不可靠，已排除並改用 NVML）。
+    /// D3D 統計的專用記憶體不給角色：一張卡只留一個來源，桌面程式與狀態網頁才會取到同一組數值。
+    /// 共用記憶體（從系統記憶體借用）只有 D3D 統計。
+    /// </summary>
+    internal static (SensorRole Role, int Priority)? GpuMemoryRole(string name) => name.Trim().ToLowerInvariant() switch
+    {
+        "gpu memory used" => (SensorRole.GpuMemoryUsed, 2),
+        "gpu memory total" => (SensorRole.GpuMemoryTotal, 2),
+        "d3d shared memory used" => (SensorRole.GpuSharedMemoryUsed, 1),
+        "d3d shared memory total" => (SensorRole.GpuSharedMemoryTotal, 1),
+        _ => null,
+    };
+
     private static SensorKind MapKind(SensorType type)
     {
         switch (type)
@@ -486,6 +501,10 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
                     {
                         Set(SensorRole.GpuMemoryControllerLoad, 1);
                     }
+                }
+                else if (s.SensorType == SensorType.SmallData && GpuMemoryRole(n) is { } memory)
+                {
+                    Set(memory.Role, memory.Priority);
                 }
 
                 break;

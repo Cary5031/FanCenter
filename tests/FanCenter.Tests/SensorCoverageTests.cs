@@ -34,6 +34,30 @@ public class SensorCoverageTests
     public void OnlyLhmNvidiaMemoryTotalsAreReplacedByNvml(string name, bool replaced) =>
         Assert.Equal(replaced, LhmProvider.IsNvidiaMemoryTotal(name));
 
+    // 專用記憶體只認驅動回報的 GPU Memory（D3D 統計不給角色，一張卡只留一個來源）；共用記憶體只有 D3D 統計
+    [Theory]
+    [InlineData("GPU Memory Used", SensorRole.GpuMemoryUsed)]
+    [InlineData("GPU Memory Total", SensorRole.GpuMemoryTotal)]
+    [InlineData(" gpu memory used ", SensorRole.GpuMemoryUsed)]
+    [InlineData("D3D Shared Memory Used", SensorRole.GpuSharedMemoryUsed)]
+    [InlineData("D3D Shared Memory Total", SensorRole.GpuSharedMemoryTotal)]
+    [InlineData("GPU Memory Free", SensorRole.None)]
+    [InlineData("GPU Memory", SensorRole.None)]
+    [InlineData("D3D Dedicated Memory Used", SensorRole.None)]
+    [InlineData("D3D Dedicated Memory Total", SensorRole.None)]
+    [InlineData("D3D Shared Memory Free", SensorRole.None)]
+    public void GpuMemoryRolesUseOneSourcePerCard(string name, SensorRole role) =>
+        Assert.Equal(role, LhmProvider.GpuMemoryRole(name)?.Role ?? SensorRole.None);
+
+    [Fact]
+    public void EverySensorRoleHasADisplayName()
+    {
+        foreach (var role in Enum.GetValues<SensorRole>().Where(r => r != SensorRole.None))
+        {
+            Assert.False(string.IsNullOrWhiteSpace(SensorRoleNames.Of(role)), $"{role} 沒有顯示名稱");
+        }
+    }
+
     [Fact]
     public void NetworkInterfaceGuidIsReadFromLhmIdentifier()
     {
