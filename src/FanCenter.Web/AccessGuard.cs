@@ -10,6 +10,7 @@ namespace FanCenter.Web;
 /// <list type="bullet">
 /// <item>瀏覽器：輸入金鑰登入後取得簽章 Cookie（HttpOnly、Secure、SameSite=Lax），有效期內不必再輸入。換金鑰後所有登入立即失效。</item>
 /// <item>程式：<c>Authorization: Bearer 金鑰</c>。</item>
+/// <item>入口網站：帶入加密的存取金鑰，取得效期較短的同一種 Cookie（<see cref="HandoffEndpoint"/>，要設定才啟用）。</item>
 /// <item>登入失敗：每個用戶端位址 15 分鐘內最多 10 次，超過就暫時拒絕。</item>
 /// </list>
 /// </summary>
@@ -99,9 +100,10 @@ public sealed class AccessGuard
     public bool CheckKey(string? candidate) =>
         CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Normalize(candidate)), _key);
 
-    public string IssueSession(DateTimeOffset now)
+    /// <param name="lifetime">有效時間；null 時用設定的天數。</param>
+    public string IssueSession(DateTimeOffset now, TimeSpan? lifetime = null)
     {
-        var expires = now.Add(SessionLifetime).ToUnixTimeSeconds();
+        var expires = now.Add(lifetime ?? SessionLifetime).ToUnixTimeSeconds();
         return $"{expires}.{Sign(expires)}";
     }
 
@@ -132,13 +134,13 @@ public sealed class AccessGuard
         return ValidateSession(context.Request.Cookies[CookieName], DateTimeOffset.UtcNow);
     }
 
-    public CookieOptions SessionCookie(DateTimeOffset now) => new()
+    public CookieOptions SessionCookie(DateTimeOffset now, TimeSpan? lifetime = null) => new()
     {
         HttpOnly = true,
         Secure = true,
         SameSite = SameSiteMode.Lax,
         Path = "/",
-        Expires = now.Add(SessionLifetime),
+        Expires = now.Add(lifetime ?? SessionLifetime),
         IsEssential = true,
     };
 

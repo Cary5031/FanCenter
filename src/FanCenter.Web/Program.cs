@@ -20,6 +20,12 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     ContentRootPath = AppContext.BaseDirectory, // 以服務執行時目前目錄是 System32
 });
 
+// 資料夾的 settings.json 蓋過 appsettings.json（更新時會被換掉），命令列參數仍然最優先
+var dataDirectory = (builder.Configuration.GetSection(WebOptions.Section).Get<WebOptions>() ?? new WebOptions()).DataDirectory;
+builder.Configuration
+    .AddJsonFile(Path.Combine(Path.GetFullPath(dataDirectory), WebOptions.SettingsFileName), optional: true, reloadOnChange: false)
+    .AddCommandLine(args);
+
 var options = builder.Configuration.GetSection(WebOptions.Section).Get<WebOptions>() ?? new WebOptions();
 builder.Services.AddSingleton(options);
 builder.Services.AddWindowsService(o => o.ServiceName = "FanCenterWeb");
@@ -150,6 +156,8 @@ app.MapPost("/api/logout", (HttpContext context) =>
     context.Response.Cookies.Delete(AccessGuard.CookieName, new CookieOptions { Path = "/", Secure = true, HttpOnly = true, SameSite = SameSiteMode.Lax });
     return Results.NoContent();
 });
+
+app.MapHandoff(options, guard);
 
 var api = app.MapGroup("/api").AddEndpointFilter(async (ctx, next) =>
 {

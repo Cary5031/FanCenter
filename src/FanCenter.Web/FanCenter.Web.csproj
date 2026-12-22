@@ -11,7 +11,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- ML-KEM（MLKem 類別）從 .NET 10 起才內建，.NET 9 用這個微軟套件 -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="9.0.23" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FanCenter.Tests" />
   </ItemGroup>
 
 </Project>

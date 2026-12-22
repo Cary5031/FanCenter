@@ -403,6 +403,33 @@ Get-Content "$env:ProgramData\FanCenter\Web\access-key.txt" | Set-Clipboard
 
 網頁本身已經要求金鑰登入；想再多一層，可以在 Cloudflare Access 為這個網址加上 email 驗證。
 
+### 4. 從入口網站登入（選用）
+
+如果你有一個集中開啟各項服務的入口網站，可以由它把**加密過的**存取金鑰交給狀態網頁，按下連結就直接登入。預設不啟用，原本的登入方式不變。需要支援 ML-KEM 的 Windows（Windows 11 24H2 以後，並安裝更新）。
+
+在 `%ProgramData%\FanCenter\Web\settings.json` 加上設定（以系統管理員身分編輯），然後重新啟動服務 `FanCenterWeb`：
+
+```json
+{
+  "Web": {
+    "Handoff": {
+      "Portal": "https://portal.example.com",
+      "Audience": "https://status.example.com",
+      "Path": "/handoff",
+      "Context": "handoff-v1",
+      "PortalPage": "/",
+      "SessionHours": 12
+    }
+  }
+}
+```
+
+- `Portal` 是入口網站的來源、`Audience` 是狀態網頁對外的來源，都不含路徑與結尾的斜線。`Path`、`Context` 要和入口網站約定的相同。`PortalPage` 是登入失敗時連回去的頁面。
+- 第一次啟用會產生私鑰 `handoff-key.bin`，並把公鑰的代號（kid）寫在事件記錄。`GET <Path>` 會回傳公鑰與 kid，在入口網站核對 kid 相同後再採用。刪除私鑰檔並重新啟動服務就會換一把，入口網站要重新核對。
+- 入口網站以表單 `POST <Path>` 送出欄位 `handoff`：`v1.<kid>.<base64url(enc||ct)>`。加密是標準 HPKE（RFC 9180）Base 模式：MLKEM768-X25519（X-Wing，0x647a）、HKDF-SHA256、AES-256-GCM，info 是 `<Context>|<Audience>|<kid>`。明文 JSON 的欄位是 `v`（1）、`iss`（Portal）、`aud`（Audience）、`iat`、`exp`（最長 120 秒）、`jti`（至少 16 個字元）、`key`（存取金鑰）。
+- 送出表單的頁面不能用 `Referrer-Policy: no-referrer` 或 `same-origin`，否則瀏覽器送出的 Origin 是 `null`，會被拒絕。
+- 服務啟動後約一分鐘內不接受從入口網站登入（避免重新啟動前用過的內容再被使用），稍後重按即可。
+
 ### 網頁內容
 
 外觀與桌面程式的總覽頁相同：深色 HUD 風格，弧形溫度儀表（目標、預測、臨界區段）、會依轉速旋轉的風扇、發光數據條。手機也能看。
@@ -419,7 +446,8 @@ Get-Content "$env:ProgramData\FanCenter\Web\access-key.txt" | Set-Clipboard
 - 只綁定 `127.0.0.1`，外部只能經由反向代理連入。
 - 經由反向代理以 `http://` 連入時一律 308 轉到 `https://`（依 `X-Forwarded-Proto` 或 Cloudflare 的 `CF-Visitor` 判斷），金鑰不會以明文傳送；`https` 回應加上 HSTS。不必為此開啟整個網域的「Always Use HTTPS」。
 - 登入後取得簽章 Cookie（HttpOnly、Secure、SameSite=Lax，預設 30 天）；程式可改用 `Authorization: Bearer 金鑰`。
-- 同一來源 15 分鐘內登入失敗 10 次就暫時拒絕（經由本機反向代理時，以 `CF-Connecting-IP`／`X-Forwarded-For` 判斷來源）。
+- 從入口網站登入（選用）：檢查 Origin、解密、對象、時間，同一份內容只能用一次；金鑰只在伺服器端比對，登入預設 12 小時。失敗一律顯示同一個頁面，不說明原因。
+- 同一來源 15 分鐘內登入失敗（含從入口網站帶入錯誤的金鑰）10 次就暫時拒絕（經由本機反向代理時，以 `CF-Connecting-IP`／`X-Forwarded-For` 判斷來源）。
 - `GET /healthz` 不需登入，只回答服務與 FanCenter 的狀態（`ok`、`starting`、`stalled`、`unreachable`、`waiting`），不含任何數值，適合給外部監看服務使用。
 - 回應帶有 CSP、`X-Frame-Options: DENY`、`nosniff`、`no-referrer`，API 回應不快取。
 
@@ -427,7 +455,7 @@ Get-Content "$env:ProgramData\FanCenter\Web\access-key.txt" | Set-Clipboard
 
 最近 30 分鐘保留每一筆讀數，24 小時內保留每分鐘的平均／最低／最高。重要的序列（有溫度角色的感測器、電壓、風扇、功耗）每 30 分鐘與服務停止時存到 `history.json.gz`，重新啟動後接續。
 
-設定在安裝資料夾的 `appsettings.json`（`Web` 區段）：`Port`（8766）、`FanCenterUrl`（`http://127.0.0.1:8765/api/status`）、`PollSeconds`（2）、`SessionDays`（30）、`Title`（空白時用電腦名稱）。也可以用命令列參數覆寫，例如 `--Web:Port=8766`；更新時 `appsettings.json` 會被覆蓋。
+設定在安裝資料夾的 `appsettings.json`（`Web` 區段）：`Port`（8766）、`FanCenterUrl`（`http://127.0.0.1:8765/api/status`）、`PollSeconds`（2）、`SessionDays`（30）、`Title`（空白時用電腦名稱）。也可以用命令列參數覆寫，例如 `--Web:Port=8766`；更新時 `appsettings.json` 會被覆蓋；要保留的設定請寫在 `%ProgramData%\FanCenter\Web\settings.json`（格式相同，蓋過 `appsettings.json`，命令列參數最優先）。
 
 ---
 
@@ -449,6 +477,8 @@ Get-Content "$env:ProgramData\FanCenter\Web\access-key.txt" | Set-Clipboard
 |---|---|
 | `access-key.txt` | 存取金鑰（刪除後重新啟動服務會產生新的） |
 | `history.json.gz` | 24 小時內的歷史資料 |
+| `settings.json` | 自訂設定（選用，更新時保留） |
+| `handoff-key.bin` | 從入口網站登入用的私鑰（啟用後才有；只有 SYSTEM、Administrators 與服務能讀） |
 
 服務的記錄寫在 Windows 事件記錄（應用程式，來源 `FanCenterWeb`）。
 
@@ -518,7 +548,7 @@ FanCenter 以 [MIT 授權](LICENSE) 釋出。
 
 | 元件 | 授權 | 原始碼 |
 |---|---|---|
-| .NET 執行環境與 WPF、System.* 套件（System.Management 等） | MIT | <https://github.com/dotnet/runtime>、<https://github.com/dotnet/wpf> |
+| .NET 執行環境與 WPF、System.* 套件（System.Management 等）；狀態網頁的 Microsoft.Extensions.*、Microsoft.Bcl.Cryptography | MIT | <https://github.com/dotnet/runtime>、<https://github.com/dotnet/wpf> |
 | CommunityToolkit.Mvvm | MIT | <https://github.com/CommunityToolkit/dotnet> |
 | LibreHardwareMonitorLib | MPL-2.0 | <https://github.com/LibreHardwareMonitor/LibreHardwareMonitor> |
 | DiskInfoToolkit、RAMSPDToolkit-NDD、BlackSharp.Core（LibreHardwareMonitorLib 的相依元件） | MPL-2.0 | <https://github.com/Blacktempel/DiskInfoToolkit>、<https://github.com/Blacktempel/RAMSPDToolkit>、<https://github.com/Blacktempel/BlackSharp> |

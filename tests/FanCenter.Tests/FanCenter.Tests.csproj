@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\FanCenter.Core\FanCenter.Core.csproj" />
+    <ProjectReference Include="..\..\src\FanCenter.Web\FanCenter.Web.csproj" />
   </ItemGroup>
 
   <ItemGroup>

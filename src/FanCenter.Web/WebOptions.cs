@@ -5,6 +5,9 @@ public sealed class WebOptions
 {
     public const string Section = "Web";
 
+    /// <summary>資料夾裡的設定檔，格式和 appsettings.json 相同。更新時不會被覆蓋。</summary>
+    public const string SettingsFileName = "settings.json";
+
     /// <summary>網頁服務的連接埠。只綁定 127.0.0.1，對外由 Cloudflare Tunnel 等反向代理轉入。</summary>
     public int Port { get; set; } = 8766;
 
@@ -28,6 +31,9 @@ public sealed class WebOptions
     /// 連線來自本機（反向代理）時，採用 <c>CF-Connecting-IP</c>／<c>X-Forwarded-For</c> 標頭作為用戶端位址（登入失敗次數限制用）。
     /// </summary>
     public bool TrustProxyHeaders { get; set; } = true;
+
+    /// <summary>從入口網站登入（預設不啟用）。</summary>
+    public HandoffOptions Handoff { get; set; } = new();
 
     public TimeSpan PollInterval => TimeSpan.FromSeconds(Math.Clamp(PollSeconds, 1, 60));
 }
