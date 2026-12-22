@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-19，對應 v1.6.1（`c25a46e`，同卡風扇同步、模型依實測修正）
+- 最後更新：2026-12-22，對應 v1.7.0（`e9f65a2`，顯示卡記憶體用量）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -42,7 +42,7 @@
 - Release 的附件（v1.6.0 起）：`FanCenter.exe`，以及 `FanCenter.Web-<版本>.zip`（`publish\web` 的內容加上 `tools\install-web.ps1`，放在 zip 的根目錄；安裝腳本發現旁邊有 `FanCenter.Web.exe` 就直接用它所在的資料夾）。
 
 - 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
-- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個，v1.6.1 是 252 個）。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個，v1.6.1 是 252 個，v1.7.0 是 264 個）。
 - **發佈前確認執行檔內含的 .NET 版本**：單一執行檔會內含「建置用的 SDK 所知道的最新 .NET 9 修補版」，SDK 太舊就會包進舊的執行環境。第二台測試機的 SDK 9.0.304 只知道 9.0.8，v1.4.0 是加上 `-p:RuntimeFrameworkVersion=9.0.23`（當時 NuGet 上最新的 9.0 修補版，和 v1.3.0 相同）重新發佈的。檢查方式：在執行檔裡搜尋 `runtimepack.Microsoft.NETCore.App.Runtime.win-x64/` 後面的版本。不要把版本寫死在發佈設定檔，否則以後會被釘在舊版。
 
 ---
@@ -77,6 +77,8 @@
 | `5f64858` | v1.6.0 | 版本 1.6.0：狀態網頁的發布版 |
 | `4f5fd1f` | | 智慧控溫：同一張顯示卡的風扇同步、模型依實測修正、接近目標時預測不往下拉（細節見下） |
 | `c25a46e` | v1.6.1 | 版本 1.6.1：同卡風扇同步與模型修正的發布版 |
+| `2249415` | | 總覽：顯示卡卡片加上顯示記憶體與共用記憶體用量（細節見下） |
+| `e9f65a2` | v1.7.0 | 版本 1.7.0：顯示卡記憶體用量的發布版 |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -211,6 +213,19 @@
   - `OptimisticModelRegressionTests`：外接卡的熱模型、LLM 突發負載、合成的樂觀模型。這個測試在 v1.6.0 上失敗：熱點 97.1°C、230 秒超過 92°C、兩個風扇平均相差 9.5%。
 - **怎麼用實機的模型重現**：見〈7.〉。
 
+### 顯示卡記憶體用量（`2249415`，v1.7.0）的內容與脈絡
+
+提案、資料來源與排除的做法寫在 `sdd/archive/2026-12-22-gpu-memory-usage/`，這裡只記重點。
+
+- **使用者要求（2026-12-22）**：總覽的顯示卡資訊加上 VRAM 使用量，AMD 內顯的記憶體也要顯示。
+- **做法**：新增 4 個只供顯示的角色 `GpuMemoryUsed`、`GpuMemoryTotal`、`GpuSharedMemoryUsed`、`GpuSharedMemoryTotal`，桌面程式與狀態網頁的顯示卡卡片各加「顯示記憶體」「共用記憶體」兩列。
+- **一張卡每個角色只能有一個來源**：狀態 API 沒有角色優先序，網頁的 `by(role)` 取第一個符合的感測器。
+  - 專用記憶體：NVIDIA 用 NVML（LHM 的「GPU Memory …」本來就排除了），AMD／Intel 用 LHM 的驅動讀數「GPU Memory Used／Total」。
+  - D3D 的專用記憶體不給角色。之後若要加其他來源，也要維持「一個角色一個感測器」，`StatusReportTests.GpuReportsMemoryUsageOncePerRole` 會檢查模擬器的部分。
+  - 共用記憶體只有 D3D 統計；NVIDIA 卡沒有 D3D 的上限，所以那一列不畫橫條。
+- **內建顯示晶片**：「GPU Memory Total」是 BIOS 劃出的 UMA 區（開發機的 890M 是 4 GB），D3D 的專用總量少一點（3.8 GB，工作管理員顯示的是這個）。共用記憶體上限是 73 GB，不是系統記憶體的一半。
+- **開發機的實際數值**：3090 載著 LLM（閒置中）時顯示記憶體 23.3 / 24 GB（97%）、共用記憶體約 29 GB；890M 閒置時 0.8 / 4 GB。
+
 ---
 
 ## 4. Minisforum AI X1 Pro 硬體知識
@@ -303,6 +318,8 @@
 | 2026-12-14 | 開發機從本機建置換成 v1.6.0 Release 檔案（FanCenter 與狀態網頁服務；中間裝過未發佈的 `688c830`、`e7ae2c9` 建置） | 本機 Release 建置 0 警告、245 個測試通過；GitHub 附件下載回來的 SHA-256 與 digest 相符，ProductVersion `1.6.0+5f64858`，內含 .NET 9.0.23；網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留；`--exit` 1 秒內結束、兩張轉速表寫回 BIOS 預設（EC 重試 61 次）；排程啟動後本機狀態 API 立即啟動，11 秒內主風扇、副風扇都取得控制，沒有警告；外部經 Cloudflare 讀到兩邊都是 `1.6.0+5f64858`、11 個裝置，`http://` 仍 308 |
 | 2026-12-19 | 開發機（外接 RTX 3090）：診斷智慧控溫轉速不足（唯讀：狀態網頁的歷史、`/api/status`、`config.json`、`models.json`） | 感測正常。三個原因見〈3.〉的「同卡風扇同步與模型修正」。另外熱點比核心高 24–26°C（有「熱點溫差過大」警示），可能是導熱材料的問題，不在程式範圍 |
 | 2026-12-19 | 開發機從 v1.6.0 更新成 v1.6.1（FanCenter 與狀態網頁服務） | 本機 Release 建置 0 警告、252 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.6.1+c25a46e`，內含 .NET 9.0.23。`--exit` 1 秒內結束：兩張轉速表寫回 BIOS 預設，兩個 GPU 風扇交還驅動，3090 功耗上限還原為 350 W（v1.6.0 這次跑了約 18 小時 45 分，EC 重試 1006 次）。排程啟動後本機狀態 API 立即啟動，11 秒內 4 個風扇都取得控制，沒有警告。`/api/status` 有 12 個裝置，溫度條件有 `correction`（閒置時是 0）。`config.json` 在取得控制時被寫回（既有行為），內容和更新前相同。網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留。外部經 Cloudflare 讀到兩邊都是 `1.6.1+c25a46e`；首頁引用新的 `app.js?v=0565daaba6e3`；沒帶金鑰 401；`http://` 仍 308 |
+| 2026-12-22 | 開發機更新成本機建置 `1.7.0-dev+359996a`（`gpu-memory-usage` 分支，未提交；FanCenter 與狀態網頁服務） | Debug 與 Release 建置 0 警告、264 個測試通過，內含 .NET 9.0.23。`--exit` 1 秒內結束，兩張轉速表寫回 BIOS 預設、兩個 GPU 風扇交還驅動。換檔前用新版在實機截了一張總覽（約 10 秒，結束時同樣交還硬體）。排程啟動後 6 秒內 4 個風扇都取得控制，沒有警告。`/api/status`：3090 的顯示記憶體 23860 / 24576 MB、共用 29752 MB（沒有上限）；890M 756 / 4096 MB、共用 280 / 75079 MB，每個角色各一個感測器。網頁服務以 Windows PowerShell 5.1 執行 `tools\install-web.ps1` 更新，金鑰與歷史保留；本機與經 Cloudflare 讀到的 `app.js?v=f45dca6ca040` 都和建置的檔案相同；無頭 Edge 截圖（桌機與手機寬度）兩張卡都有新的兩列 |
+| 2026-12-22 | 開發機從 `1.7.0-dev` 更新成 v1.7.0（FanCenter 與狀態網頁服務） | 本機 Release 建置 0 警告、264 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.7.0+e9f65a2`，內含 .NET 9.0.23。`--exit` 1 秒內結束，排程啟動後 10 秒內 4 個風扇都取得控制，沒有警告。`/api/status` 有 13 個裝置：多出來的是 USB 連接的 UPS，Windows 把它當成電池，LHM 讀得到電量與電池電壓（容量是固定的 100 mWh，不是實際值）。兩張卡的記憶體角色各一個感測器。網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留。外部經 Cloudflare 讀到兩邊都是 `1.7.0+e9f65a2`；首頁引用 `app.js?v=f45dca6ca040`（app.js 和 `1.7.0-dev` 相同）；沒帶金鑰 401；`http://` 仍 308 |
 
 ---
 
@@ -310,12 +327,15 @@
 
 - **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
 - **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - 2026-12-19 09:41 起是 v1.6.1 的 Release 檔案：`1.6.1+c25a46e`，SHA-256 `8abfd716ba6068ae64965031f4ca50cddeb937aaa09be4563c818bbeb2e4c85d`，與 GitHub 附件相同，內含 .NET 9.0.23。
+  - 2026-12-22 09:54 起是 v1.7.0 的 Release 檔案：`1.7.0+e9f65a2`，SHA-256 `2e94f6822df89bb7f2f9958f12ed6314d5391f8d155e72c948d11aa51ecf8e4f`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.7.0\` 有同樣的兩個附件。
+  - 同一天 09:45–09:54 裝的是發布前的本機建置 `1.7.0-dev+359996a`（程式碼和 v1.7.0 相同，只差版本號）。
+  - **還原成 v1.6.1**：用 `gh release download v1.6.1` 或工作目錄 `publish\release-1.6.1\` 裡的檔案，照下面的更新步驟 5、6 換回去。v1.6.1 沒有顯示記憶體的角色，網頁會直接不顯示那兩列。
+  - 2026-12-19 09:41 到 2026-12-22 09:44 是 v1.6.1 的 Release 檔案：`1.6.1+c25a46e`，SHA-256 `8abfd716ba6068ae64965031f4ca50cddeb937aaa09be4563c818bbeb2e4c85d`，與 GitHub 附件相同，內含 .NET 9.0.23。
   - 之前是 v1.6.0 的 Release 檔案（SHA-256 `2a2a56e770f8ff22f7e057e3ac8e63030dd6bedb32dd24670152e97e3d7e51d9`）。
   - **還原成 v1.6.0**：用 `gh release download v1.6.0` 或工作目錄 `publish\release-1.6.0\` 裡的檔案（`publish\` 不進 git），照下面的更新步驟 5、6 換回去。v1.6.0 的狀態 API 沒有 `correction` 欄位，網頁會直接不顯示修正。
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.6.1（`1.6.1+c25a46e`，2026-12-19 從 Release 的 `FanCenter.Web-1.6.1.zip` 更新），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.7.0（`1.7.0+e9f65a2`，2026-12-22 從 Release 的 `FanCenter.Web-1.7.0.zip` 更新），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰與歷史在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
@@ -329,7 +349,7 @@
 - **X1Pro-FanControl**：它的登入排程已在 2026-12-09 依使用者要求刪除，由 FanCenter 取代。排程 XML 備份在使用者的家目錄，不在這個儲存庫。
   - 2026-12-09 16:57 FanCenter 正常結束（記錄沒寫原因；16:53、16:54 各有一筆等不到 `Global\Access_EC` 的警告）。17:09 另一個工作階段不知道 X1Pro-FanControl 已被取代（它自己的交接文件當時沒寫），用它的 `-Install` 把排程裝回去並啟動，到 12-10 07:51 都是它在控制副風扇。
   - 2026-12-10 07:51 經使用者同意，用 X1Pro-FanControl 的 `-Uninstall` 結束並移除排程（兩張風扇表先寫回 BIOS 預設），換成 v1.2.1 後用排程啟動 FanCenter。兩邊的交接文件現在都寫明了不要把 X1Pro-FanControl 裝回去。
-- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的；v1.6.0、v1.6.1 是發佈者自己建置的同一個檔案，裝好後再比對 GitHub 附件的 SHA-256）：
+- **更新步驟**（v1.2.0、v1.2.1、v1.4.0、v1.5.0 都是這樣裝的；v1.6.0、v1.6.1、v1.7.0 是發佈者自己建置的同一個檔案，裝好後再比對 GitHub 附件的 SHA-256）：
   1. `git fetch`；檢查新 commit 對硬體的影響（有沒有新的 EC／SMU 寫入、有沒有開啟 LHM Storage）
   2. 在本機建置，跑完全部測試
   3. `gh release download <tag> -R Cary5031/FanCenter -p FanCenter.exe -D <新的空資料夾>`
