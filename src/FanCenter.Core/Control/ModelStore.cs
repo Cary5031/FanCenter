@@ -61,10 +61,28 @@ public sealed class ModelStore
             }
 
             var prior = SmartTuningTable.PriorFor(role);
-            model = _stored.TryGetValue(key, out var state) ? SteadyStateModel.Import(state, prior) : new SteadyStateModel(prior);
+            model = Restore(_stored.GetValueOrDefault(key), prior);
             _models[key] = model;
             return model;
         }
+    }
+
+    /// <summary>讀入學到的模型；內容損毀（例如缺欄位）就從先驗重新學習，不讓那個風扇每個週期都失敗。</summary>
+    private static SteadyStateModel Restore(SteadyStateModelState? state, ThermalPrior prior)
+    {
+        if (state is not null)
+        {
+            try
+            {
+                return SteadyStateModel.Import(state, prior);
+            }
+            catch (Exception)
+            {
+                // 損毀的項目：重新學習
+            }
+        }
+
+        return new SteadyStateModel(prior);
     }
 
     public void MarkDirty() => _dirty = true;

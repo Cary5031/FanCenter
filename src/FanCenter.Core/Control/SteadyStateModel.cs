@@ -22,12 +22,20 @@ public sealed class SteadyStateModelState
     public double MaxPower { get; set; }
     public double MinDuty { get; set; }
     public double MaxDuty { get; set; }
+
+    /// <summary>物理先驗在同一批資料上的均方誤差；舊版的檔案沒有這一項。</summary>
+    public double? PriorMse { get; set; }
+
     public List<CandidateState> Candidates { get; set; } = new();
 
     public sealed class CandidateState
     {
         public double Gamma { get; set; }
         public double Mse { get; set; }
+
+        /// <summary>評比用的誤差（見 <see cref="SteadyStateModel.SelectionSpread"/>）；舊版的檔案沒有這一項。</summary>
+        public double? Score { get; set; }
+
         public int Updates { get; set; }
         public double[] Theta { get; set; } = Array.Empty<double>();
         public double[] Covariance { get; set; } = Array.Empty<double>();
@@ -65,6 +73,16 @@ public sealed class SteadyStateModel
     /// </summary>
     internal const double DivergenceFactor = 20;
 
+    /// <summary>
+    /// 各候選模型的預測相差不到此值（°C）時，這筆資料分不出誰比較準，不列入評比。
+    /// 閒置時四個候選都一樣準（誤差只剩感測器雜訊），讓雜訊決定用哪一個的話，
+    /// 高負載的預測會在閒置中無故跳動（實機：同一個條件 82°C ↔ 100°C）。
+    /// </summary>
+    internal const double SelectionSpread = 0.3;
+
+    /// <summary><see cref="RequiredDuty"/> 的上限：1＝全速，超過 1 代表全速也不夠，超出的部分表示差多少。</summary>
+    internal const double MaxRequiredDuty = 1.25;
+
     private readonly Candidate[] _bank;
 
     public SteadyStateModel(ThermalPrior prior)
@@ -79,18 +97,20 @@ public sealed class SteadyStateModel
     private double MaxThetaPowerFor(double gamma) =>
         Math.Max(50, Prior.ThetaPower * PriorScale(gamma) * DivergenceFactor);
 
-    private RecursiveLeastSquares CreateRls(double gamma)
+    private (double[] Theta, double[] Variance) PriorParameters(double gamma)
     {
         var scale = PriorScale(gamma);
+        return (new[] { Prior.ThetaPower * scale, Prior.ThetaMemory * scale, Prior.Bias },
+            new[] { Prior.VariancePower * scale * scale, Prior.VarianceMemory * scale * scale, Prior.VarianceBias });
+    }
+
+    private RecursiveLeastSquares CreateRls(double gamma)
+    {
+        var (theta, variance) = PriorParameters(gamma);
 
         // 偏差項（約等於「實際進風溫度 − 設定的環境溫度」）會隨室溫、季節、機殼風量漂移，
         // 給它一點過程雜訊，偏移幾度時幾十筆資料內就能跟上
-        return new RecursiveLeastSquares(
-            new[] { Prior.ThetaPower * scale, Prior.ThetaMemory * scale, Prior.Bias },
-            new[] { Prior.VariancePower * scale * scale, Prior.VarianceMemory * scale * scale, Prior.VarianceBias },
-            lambda: 0.995,
-            maxTrace: 1e5,
-            processNoise: new[] { 0, 0, BiasDrift });
+        return new RecursiveLeastSquares(theta, variance, lambda: 0.995, maxTrace: 1e5, processNoise: new[] { 0, 0, BiasDrift });
     }
 
     /// <summary>發散而重設回先驗的次數（累計，含讀入模型檔時丟棄的候選模型）。</summary>
@@ -115,7 +135,20 @@ public sealed class SteadyStateModel
     public IReadOnlyList<double> Theta => Best.Rls.Theta;
 
     /// <summary>模型可信度 0..1：樣本數、預測誤差與資料涵蓋範圍的綜合指標。</summary>
-    public double Confidence
+    public double Confidence => DataFactor * ErrorFactor;
+
+    /// <summary>
+    /// 穩態預測與前饋採用學習結果的比重 0..1（其餘用物理先驗）。可信度低只代表學到的模型誤差大，不代表先驗比較準：
+    /// 先驗在同一批資料上錯得更多時，退回先驗只會更糟，所以比重依兩者的均方誤差分配，不低於可信度。
+    /// </summary>
+    public double LearnedShare =>
+        DataFactor * (PriorMse is double prior && prior > 0 ? Math.Max(ErrorFactor, prior / (prior + Best.Mse)) : ErrorFactor);
+
+    /// <summary>物理先驗在同一批資料上的均方誤差（最近幾筆）；null＝還沒有資料可比較。</summary>
+    public double? PriorMse { get; private set; }
+
+    /// <summary>資料是否足夠：樣本數與涵蓋範圍。</summary>
+    private double DataFactor
     {
         get
         {
@@ -124,12 +157,12 @@ public sealed class SteadyStateModel
                 return 0;
             }
 
-            var nFactor = Math.Clamp((Samples - 2) / 10.0, 0, 1);
-            var errFactor = Math.Clamp(1 - ((RmsError - 1.0) / 4.0), 0, 1);
             var hasRange = (MaxPower - MinPower) >= Math.Max(25, 0.25 * MaxPower) || (MaxDuty - MinDuty) >= 0.15;
-            return nFactor * errFactor * (hasRange ? 1.0 : 0.6);
+            return Math.Clamp((Samples - 2) / 10.0, 0, 1) * (hasRange ? 1.0 : 0.6);
         }
     }
+
+    private double ErrorFactor => Math.Clamp(1 - ((RmsError - 1.0) / 4.0), 0, 1);
 
     private Candidate Best
     {
@@ -138,7 +171,7 @@ public sealed class SteadyStateModel
             var best = _bank[0];
             foreach (var c in _bank)
             {
-                if (c.Mse < best.Mse)
+                if (c.Score < best.Score)
                 {
                     best = c;
                 }
@@ -154,6 +187,22 @@ public sealed class SteadyStateModel
     public void Observe(double powerW, double memLoad01, double duty01, double rise)
     {
         Span<double> phi = stackalloc double[3];
+        double lowest = double.PositiveInfinity, highest = double.NegativeInfinity;
+        foreach (var c in _bank)
+        {
+            Features(phi, powerW, memLoad01, duty01, c.Gamma);
+            var predicted = c.Rls.Predict(phi);
+            lowest = Math.Min(lowest, predicted);
+            highest = Math.Max(highest, predicted);
+        }
+
+        // 先驗也在同一筆資料上評分（和控制器的後備模型相同：γ 取第一個候選），用來決定退回先驗是否有幫助
+        Features(phi, powerW, memLoad01, duty01, Gammas[0]);
+        var (priorTheta, _) = PriorParameters(Gammas[0]);
+        var priorError = rise - ((priorTheta[0] * phi[0]) + (priorTheta[1] * phi[1]) + (priorTheta[2] * phi[2]));
+        PriorMse = PriorMse is double mse ? (0.85 * mse) + (0.15 * priorError * priorError) : priorError * priorError;
+
+        var comparable = Samples == 0 || highest - lowest >= SelectionSpread;
         foreach (var c in _bank)
         {
             Features(phi, powerW, memLoad01, duty01, c.Gamma);
@@ -166,6 +215,11 @@ public sealed class SteadyStateModel
             var weight = Math.Abs(residual) <= threshold ? 1.0 : threshold / Math.Abs(residual);
             var error = Math.Clamp(c.Rls.Update(phi, rise, weight), -threshold, threshold);
             c.Mse = c.Updates == 0 ? error * error : (0.85 * c.Mse) + (0.15 * error * error);
+            if (comparable)
+            {
+                c.Score = c.Updates == 0 ? error * error : (0.85 * c.Score) + (0.15 * error * error);
+            }
+
             c.Updates++;
             Constrain(c.Rls, Prior);
             if (!IsPlausible(c.Rls.Theta, Prior, c.MaxThetaPower))
@@ -192,7 +246,8 @@ public sealed class SteadyStateModel
 
     /// <summary>
     /// 要讓穩態溫升不超過 allowedRise 所需的最低風扇比例（0..1）。
-    /// 回傳值 &gt; 1 代表即使全速也達不到（需要降低功耗）。
+    /// 回傳值 &gt; 1 代表即使全速也達不到（需要降低功耗）；沿用同一條公式往上延伸，跨過全速時不會跳一階——
+    /// 跳階會讓功耗或修正量的微小變動，變成風扇二十幾 % 的起落。
     /// </summary>
     public double? RequiredDuty(double powerW, double memLoad01, double allowedRise)
     {
@@ -210,14 +265,13 @@ public sealed class SteadyStateModel
             return 0;
         }
 
-        var gMin = G(1, c.Gamma);
-        if (r <= gMin)
+        if (r <= 0)
         {
-            return 1.25;
+            return MaxRequiredDuty;
         }
 
         var x = ((1 / r) - 1) / c.Gamma;
-        return Math.Pow(x, 1 / Exponent);
+        return Math.Min(MaxRequiredDuty, Math.Pow(x, 1 / Exponent));
     }
 
     /// <summary>在指定風扇比例下，維持溫升不超過 allowedRise 的最大功耗（W）。</summary>
@@ -242,10 +296,12 @@ public sealed class SteadyStateModel
         MaxPower = double.IsNaN(MaxPower) ? 0 : MaxPower,
         MinDuty = double.IsNaN(MinDuty) ? 0 : MinDuty,
         MaxDuty = double.IsNaN(MaxDuty) ? 0 : MaxDuty,
+        PriorMse = PriorMse,
         Candidates = _bank.Select(c => new SteadyStateModelState.CandidateState
         {
             Gamma = c.Gamma,
             Mse = c.Mse,
+            Score = c.Score,
             Updates = c.Updates,
             Theta = (double[])c.Rls.Theta.Clone(),
             Covariance = c.Rls.ExportCovariance(),
@@ -278,7 +334,16 @@ public sealed class SteadyStateModel
             }
 
             c.Rls.Import(cs.Theta, cs.Covariance);
+
+            // 舊版在閒置時會把高負載的資訊忘光（共變異數比先驗還大）：那些係數已經沒有依據，退回先驗
+            var (theta, variance) = model.PriorParameters(c.Gamma);
+            if (c.Rls.AnchorTo(theta, variance))
+            {
+                Constrain(c.Rls, prior);
+            }
+
             c.Mse = cs.Mse;
+            c.Score = cs.Score is double score && double.IsFinite(score) ? score : cs.Mse;
             c.Updates = cs.Updates;
             kept++;
         }
@@ -293,7 +358,35 @@ public sealed class SteadyStateModel
         model.MaxPower = state.MaxPower;
         model.MinDuty = state.MinDuty;
         model.MaxDuty = state.MaxDuty;
+        model.PriorMse = state.PriorMse is double priorMse && double.IsFinite(priorMse) ? priorMse : null;
+        if (state.Candidates.All(cs => cs.Score is null))
+        {
+            model.PreferConservativeCandidate();
+        }
+
         return model;
+    }
+
+    /// <summary>
+    /// 舊版的檔案沒有評比用的誤差：閒置一段時間後，各候選最近的誤差都只剩感測器雜訊，最小的那個不代表比較準。
+    /// 誤差差不多的候選裡先用高負載時預測最熱的（風扇多轉一點，好過衝過目標），之後再由分得出高下的資料決定。
+    /// </summary>
+    private void PreferConservativeCandidate()
+    {
+        double Hot(Candidate c)
+        {
+            Span<double> phi = stackalloc double[3];
+            Features(phi, MaxPower, 0.5, 0.6, c.Gamma);
+            return c.Rls.Predict(phi);
+        }
+
+        var best = _bank.Min(c => c.Mse);
+        var limit = (1.25 * best) + 0.25;
+        var chosen = _bank.Where(c => c.Mse <= limit).MaxBy(Hot)!;
+        foreach (var c in _bank)
+        {
+            c.Score = ReferenceEquals(c, chosen) ? best : c.Mse + 1e-6;
+        }
     }
 
     private static void Features(Span<double> phi, double powerW, double memLoad01, double duty01, double gamma)
@@ -354,6 +447,7 @@ public sealed class SteadyStateModel
     {
         c.Rls = CreateRls(c.Gamma);
         c.Mse = 25;
+        c.Score = 25;
         c.Updates = 0;
         Resets++;
     }
@@ -373,7 +467,11 @@ public sealed class SteadyStateModel
 
         public RecursiveLeastSquares Rls { get; set; }
 
+        /// <summary>最近幾筆資料的均方誤差（信心度用）。</summary>
         public double Mse { get; set; } = 25;
+
+        /// <summary>只計入分得出高下的資料的均方誤差（挑選候選模型用）。</summary>
+        public double Score { get; set; } = 25;
 
         public int Updates { get; set; }
     }
@@ -412,6 +510,13 @@ public sealed class QuasiSteadyDetector
     }
 
     public readonly record struct Sample(double Time, double Temperature, double Power, double Load, double Duty);
+
+    /// <summary>丟掉視窗內的樣本並重新計算穩定時間（控制中斷過，前後的資料不連續）。</summary>
+    public void Reset()
+    {
+        _samples.Clear();
+        _refPower = double.NaN;
+    }
 
     public Sample? Add(double temperature, double power, double load, double duty01, double dt)
     {

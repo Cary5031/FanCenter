@@ -33,6 +33,24 @@ public sealed class ControlEngine : IDisposable
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan FailSafeDuration = TimeSpan.FromSeconds(60);
 
+    /// <summary>過熱保護用的溫度累計缺資料這麼多秒才算遺失（過了新鮮時限仍沒有讀值才開始累計）。</summary>
+    private const double LostConfirmSeconds = 10;
+
+    /// <summary>連續正常這麼多秒才解除：時有時無的感測器不會讓風扇反覆切換。</summary>
+    private const double LostReleaseSeconds = 30;
+
+    /// <summary>啟動後這麼多秒仍沒有設定裡的過熱保護溫度，就當作讀不到（LHM 約 10 秒後放棄偵測記憶體模組）。</summary>
+    private const double UndetectedSeconds = 60;
+
+    /// <summary>顯示卡的熱點或記憶體溫度遺失時，有負載就至少維持的轉速（%）。</summary>
+    private const double GpuLostSensorPercent = 70;
+
+    /// <summary>板卡功耗在預設上限的此比例以上算有負載。</summary>
+    private const double GpuLoadedFraction = 0.35;
+
+    /// <summary>兩個控制週期相隔超過此值（秒）視為睡眠喚醒（與 EC、SMU 的判斷相同）。</summary>
+    private const double ResumeGapSeconds = 20;
+
     // 機殼風扇的熱負載下限：系統總功耗 100 W 起開始提高，500 W 時到 60%
     internal const double HeatAssistStartWatts = 100;
     internal const double HeatAssistFullWatts = 500;
@@ -387,6 +405,15 @@ public sealed class ControlEngine : IDisposable
     private void Tick(DateTime now)
     {
         var dt = _lastTick is DateTime last ? (now - last).TotalSeconds : IntervalSeconds;
+        if (dt > ResumeGapSeconds)
+        {
+            // 睡眠喚醒：之前的溫度走勢和現在不連續，接著算會把睡眠前後的溫差當成幾秒內的暴升
+            foreach (var rt in _fans.Values)
+            {
+                rt.Smart.Restart();
+            }
+        }
+
         dt = Math.Clamp(dt, 0.05, 5);
         _lastTick = now;
         var freshAge = FreshAge;
@@ -544,6 +571,14 @@ public sealed class ControlEngine : IDisposable
             rt.LastSmart = null;
         }
 
+        if (mode != FanControlMode.Smart || !fan.CanControl || !fan.Device.PollingEnabled || !HasConditions(fc))
+        {
+            rt.LostProtection = null;
+            rt.MissingSeconds = 0;
+            rt.PresentSeconds = 0;
+            rt.LastNeeds.Clear();
+        }
+
         if (!fan.CanControl)
         {
             // 執行中失去控制權（例如另一套溫控程式啟動、EC 配置被改）：放掉擁有權，provider 自己決定要不要寫回
@@ -588,7 +623,7 @@ public sealed class ControlEngine : IDisposable
             // 模式切換：從實際轉速開始，避免跳動
             var start = fan.LastCommandedPercent ?? Fresh(fan.DutySensor, now, freshAge) ?? (mode == FanControlMode.Manual ? fc.ManualPercent : 50);
             rt.Shaper.Sync(start);
-            rt.Smart.ResetIntegrators();
+            rt.Smart.Restart();
             rt.Curve.Reset();
             rt.LastMode = mode;
         }
@@ -605,7 +640,7 @@ public sealed class ControlEngine : IDisposable
         }
 
         // 智慧功耗調節正在壓低這顆風扇負責的裝置的功耗時，風扇維持在上限：先把效能恢復，再談降噪音
-        if (mode == FanControlMode.Smart && IsPowerThrottled(fan))
+        if (mode == FanControlMode.Smart && IsPowerThrottled(fan, now, freshAge))
         {
             lo = hi;
         }
@@ -665,7 +700,7 @@ public sealed class ControlEngine : IDisposable
                 rampUp = fc.Smart.RampUpPerSecond ?? up;
                 rampDown = fc.Smart.RampDownPerSecond ?? down;
                 delay = fc.Smart.SpinDownDelaySeconds ?? spinDown;
-                if (!fc.Smart.Constraints.Any(c => c.Enabled && !string.IsNullOrEmpty(c.SensorId)))
+                if (!HasConditions(fc))
                 {
                     rt.LastSmart = null;
                     status = "智慧控溫：尚未設定溫度條件 → 交還硬體";
@@ -674,10 +709,13 @@ public sealed class ControlEngine : IDisposable
 
                 var output = rt.Smart.Compute(BuildSmartInput(fan, fc, rt, dt, now, freshAge, lo, hi, follow ?? 0));
                 rt.LastSmart = output;
+                var missing = MissingProtection(fan, fc, now, freshAge);
+                TrackLostProtection(fan, fc, rt, missing, dt, now, freshAge);
+                RememberNeeds(rt, output);
                 if (output.AllStale && fan.FailsafePercent is double safe)
                 {
                     // 硬體自己的自動控制不可靠的風扇：讀不到溫度時用安全轉速，不交還硬體
-                    target = Math.Clamp(safe, hwMin, hwMax);
+                    target = Math.Max(Math.Clamp(safe, hwMin, hwMax), NeedOf(missing, rt, hi, hwMax));
                     own = target;
                     status = $"智慧控溫：溫度感測器沒有資料 → 安全轉速 {target:0}%";
                 }
@@ -691,6 +729,27 @@ public sealed class ControlEngine : IDisposable
                     own = output.OwnDemand;
                     emergency = output.Emergency;
                     status = output.Summary;
+                    if (rt.LostProtection is not null || missing.Count > 0)
+                    {
+                        // 其他溫度照常控制（含臨界保護）；讀不到的條件維持它最後一次需要的轉速，確定遺失後再加上安全轉速。
+                        // 顯示卡沒有負載時不需要
+                        var atLeast = lo;
+                        if (fan.Device.Kind != DeviceKind.Gpu || GpuUnderLoad(fan.Device, now, freshAge))
+                        {
+                            atLeast = Math.Max(lo, NeedOf(missing, rt, hi, hwMax));
+                            if (rt.LostProtection is not null)
+                            {
+                                atLeast = Math.Max(atLeast, fan.FailsafePercent is double safeDuty ? Math.Clamp(safeDuty, hwMin, hwMax) : Math.Min(GpuLostSensorPercent, hi));
+                            }
+                        }
+
+                        target = Math.Max(output.Demand, atLeast);
+                        own = Math.Max(output.OwnDemand, atLeast);
+                        if (rt.LostProtection is not null)
+                        {
+                            status = $"讀不到 {rt.LostProtection} 的溫度 → 至少 {atLeast:0}% ｜ {status}";
+                        }
+                    }
                 }
 
                 break;
@@ -781,6 +840,134 @@ public sealed class ControlEngine : IDisposable
             FollowDuty = follow,
             Constraints = constraints,
         };
+    }
+
+    /// <summary>
+    /// 記下每個過熱保護溫度需要的轉速（只在有讀值時更新），讀不到的期間用它代替，見 <see cref="NeedOf"/>。
+    /// 記的是這個條件自己的需求，不是風扇當時的轉速：別的溫度剛好讓風扇全速時，不該因此一直吵下去。
+    /// </summary>
+    private static void RememberNeeds(FanRuntime rt, SmartOutput output)
+    {
+        foreach (var c in output.Constraints)
+        {
+            var limit = SmartTuningTable.HardLimit(c.Role);
+            if (c is { Stale: false, Temperature: double temperature } && double.IsFinite(limit))
+            {
+                var atLimit = temperature >= Math.Min(c.Critical, limit - 3);
+                rt.LastNeeds[c.SensorId] = (atLimit ? 100 : Math.Min(c.Demand, 100), atLimit);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 讀不到的溫度最後一次需要的轉速（%），取最高的一個；沒有就是 0。
+    /// 已經到臨界或硬體極限的以全速計，不受使用者的最高轉速限制（和硬體極限保護相同）。
+    /// </summary>
+    private static double NeedOf(IReadOnlyList<(string SensorId, string Label)> missing, FanRuntime rt, double hi, double hwMax) =>
+        missing
+            .Select(m => rt.LastNeeds.TryGetValue(m.SensorId, out var need) ? (need.AtLimit ? hwMax : Math.Min(need.Percent, hi)) : 0)
+            .DefaultIfEmpty(0)
+            .Max();
+
+    /// <summary>
+    /// 追蹤智慧控溫條件中遺失的過熱保護溫度。其他條件照常運作時，遺失的那個會默默失去作用：
+    /// 記憶體溫度讀不到、SSD 還讀得到時，副風扇只看 SSD 就停在最低轉速；顯示卡的熱點與記憶體溫度來自同一次讀取，
+    /// 失敗時只剩核心溫度，要等核心接近目標才加速，熱點（高 10–25°C）早已超過極限。
+    /// </summary>
+    private void TrackLostProtection(IFanChannel fan, FanConfig fc, FanRuntime rt, IReadOnlyList<(string SensorId, string Label)> missing, double dt, DateTime now, TimeSpan freshAge)
+    {
+        var undetected = missing.Count > 0 ? null : UndetectedProtection(fan, fc, now, freshAge);
+        if ((missing.Count > 0 ? missing[0].Label : undetected) is not { } label)
+        {
+            rt.PresentSeconds += dt;
+            if (rt.PresentSeconds >= LostReleaseSeconds)
+            {
+                rt.MissingSeconds = 0;
+                if (rt.LostProtection is not null)
+                {
+                    _log.Info($"風扇 {fan.Name}：{rt.LostProtection} 的溫度已恢復");
+                    rt.LostProtection = null;
+                }
+            }
+
+            return;
+        }
+
+        rt.PresentSeconds = 0;
+        rt.MissingSeconds += dt;
+        if (rt.LostProtection is null && rt.MissingSeconds >= (undetected is null ? LostConfirmSeconds : UndetectedSeconds))
+        {
+            rt.LostProtection = label;
+            _log.Warn($"風扇 {fan.Name}：讀不到 {label} 的溫度，其他溫度無法代替它，先提高最低轉速");
+        }
+    }
+
+    /// <summary>智慧控溫的條件中，原本讀得到、現在沒有資料的過熱保護溫度。</summary>
+    private List<(string SensorId, string Label)> MissingProtection(IFanChannel fan, FanConfig fc, DateTime now, TimeSpan freshAge)
+    {
+        var missing = new List<(string SensorId, string Label)>();
+        var gpuFan = fan.Device.Kind == DeviceKind.Gpu;
+        if (fan.FailsafePercent is null && !gpuFan)
+        {
+            return missing;
+        }
+
+        foreach (var c in fc.Smart.Constraints.Where(c => c.Enabled))
+        {
+            if (_hub.FindSensor(c.SensorId) is not { LastValid: not null } sensor || !sensor.Device.PollingEnabled
+                || !double.IsFinite(SmartTuningTable.HardLimit(sensor.Role)) || Fresh(sensor, now, freshAge) is not null
+                || (gpuFan && sensor.Device != fan.Device))
+            {
+                continue;
+            }
+
+            // 顯示卡整張都沒有資料是休眠，不是故障；熱點一定比核心熱，熱點還在就不缺核心
+            if (sensor.Device.Kind == DeviceKind.Gpu
+                && (!HasTemperature(sensor.Device, null, now, freshAge)
+                    || (sensor.Role == SensorRole.GpuCoreTemperature && HasTemperature(sensor.Device, SensorRole.GpuHotSpotTemperature, now, freshAge))))
+            {
+                continue;
+            }
+
+            missing.Add((sensor.Id, ConfigFactory.LabelFor(sensor)));
+        }
+
+        return missing;
+    }
+
+    /// <summary>
+    /// 設定裡有、這次執行卻從來沒讀到過的過熱保護溫度。拔掉的模組不算，但下面兩種是啟動時沒偵測到（LHM 只偵測一次）：
+    /// 同一張顯示卡有核心溫度，熱點或記憶體接面卻沒出現；或一個記憶體模組都沒有（至少會有一條）。
+    /// </summary>
+    private string? UndetectedProtection(IFanChannel fan, FanConfig fc, DateTime now, TimeSpan freshAge)
+    {
+        if (fan.Device.Kind == DeviceKind.Gpu)
+        {
+            var absent = fc.Smart.Constraints.FirstOrDefault(c => c.Enabled
+                && c.Role is SensorRole.GpuHotSpotTemperature or SensorRole.GpuMemoryTemperature
+                && c.SensorId.StartsWith(fan.Device.Id + "/", StringComparison.OrdinalIgnoreCase)
+                && _hub.FindSensor(c.SensorId)?.LastValid is null);
+            return absent is not null && HasTemperature(fan.Device, null, now, freshAge) ? absent.Label ?? absent.SensorId : null;
+        }
+
+        return fan.FailsafePercent is not null
+               && fc.Smart.Constraints.Any(c => c.Enabled && c.Role == SensorRole.MemoryModuleTemperature)
+               && !_hub.Sensors.Any(s => s.Role == SensorRole.MemoryModuleTemperature)
+            ? "記憶體模組"
+            : null;
+    }
+
+    private static bool HasTemperature(Device device, SensorRole? role, DateTime now, TimeSpan freshAge) =>
+        device.Sensors.Any(s => s.Kind == SensorKind.Temperature && (role is null || s.Role == role) && Fresh(s, now, freshAge) is not null);
+
+    private static bool HasConditions(FanConfig? fc) =>
+        fc is not null && fc.Smart.Constraints.Any(c => c.Enabled && !string.IsNullOrEmpty(c.SensorId));
+
+    /// <summary>顯示卡是否有負載（讀不到功耗時當作有）。</summary>
+    private bool GpuUnderLoad(Device gpu, DateTime now, TimeSpan freshAge)
+    {
+        var rated = _hub.PowerLimits.FirstOrDefault(p => p.Device == gpu)?.DefaultWatts ?? 250;
+        return Fresh(gpu.FindByRole(SensorRole.GpuPower), now, freshAge) is not double watts || watts >= GpuLoadedFraction * rated;
     }
 
     /// <summary>
@@ -1490,9 +1677,12 @@ public sealed class ControlEngine : IDisposable
         return lo + ((ceiling - lo) * fraction);
     }
 
-    /// <summary>這顆風扇負責的裝置是否正被智慧功耗調節壓低功耗。</summary>
-    private bool IsPowerThrottled(IFanChannel fan) =>
-        _hub.PowerLimits.Any(p => _limits.TryGetValue(p.Id, out var rt) && rt.Throttling && CoolingFans(p.Device).Contains(fan));
+    /// <summary>
+    /// 這顆風扇負責的裝置是否正被智慧功耗調節壓低功耗。顯示卡沒有負載時不算：上限還沒調回去也影響不到它，風扇不必吵。
+    /// </summary>
+    private bool IsPowerThrottled(IFanChannel fan, DateTime now, TimeSpan freshAge) =>
+        _hub.PowerLimits.Any(p => _limits.TryGetValue(p.Id, out var rt) && rt.Throttling && CoolingFans(p.Device).Contains(fan)
+            && (p.Device.Kind != DeviceKind.Gpu || GpuUnderLoad(p.Device, now, freshAge)));
 
     private PowerLimitRuntime LimitRuntimeFor(IPowerLimitChannel channel)
     {
@@ -1820,6 +2010,11 @@ public sealed class ControlEngine : IDisposable
             _alerts.Raise(new EngineAlert($"fan-error:{fan.Id}", AlertSeverity.Warning, "風扇控制錯誤", $"{label}：{rt.Error}", fan.Device.Id), stickySeconds: 30);
         }
 
+        if (rt.LostProtection is not null)
+        {
+            _alerts.Raise(new EngineAlert($"sensor-lost:{fan.Id}", AlertSeverity.Warning, "讀不到保護用的溫度", $"讀不到 {rt.LostProtection} 的溫度，{label} 先提高最低轉速。持續發生時請重新啟動 FanCenter，並檢查是否有其他程式同時存取感測器；裝置已經不提供這個溫度時，請在風扇頁停用這個條件。", fan.Device.Id), stickySeconds: 30);
+        }
+
         // 風扇已到上限仍壓不住溫度：建議啟用智慧功耗調節（跟隨同組風扇到上限的由帶頭的風扇提醒，不重複）
         var governing = rt.LastSmart?.Constraints.FirstOrDefault(c => c.Governing);
         var infeasible = rt.LastSmart is { Saturated: true, Emergency: false } && !rt.Following && governing?.Temperature > governing?.Target + 2;
@@ -2134,7 +2329,7 @@ public sealed class ControlEngine : IDisposable
     }
 
     private static double? Fresh(Sensor? sensor, DateTime now, TimeSpan maxAge) =>
-        sensor is not null && sensor.IsFresh(now, maxAge) ? sensor.Value : null;
+        sensor?.LastValid is double value && now - sensor.LastUpdateUtc <= maxAge ? value : null;
 
     private sealed class FanRuntime
     {
@@ -2175,6 +2370,18 @@ public sealed class ControlEngine : IDisposable
         public bool HardLimitLatched { get; set; }
 
         public string? HardLimitReason { get; set; }
+
+        /// <summary>遺失的過熱保護溫度的名稱；null＝都正常。</summary>
+        public string? LostProtection { get; set; }
+
+        /// <summary>過熱保護溫度累計缺資料的秒數。</summary>
+        public double MissingSeconds { get; set; }
+
+        /// <summary>每個過熱保護溫度最後一次有讀值時需要的轉速（%），以及當時是否已到臨界或硬體極限。</summary>
+        public Dictionary<string, (double Percent, bool AtLimit)> LastNeeds { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>過熱保護溫度連續正常的秒數。</summary>
+        public double PresentSeconds { get; set; }
 
         public double? Demand { get; set; }
 

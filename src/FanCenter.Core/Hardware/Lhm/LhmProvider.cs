@@ -632,6 +632,7 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
                 continue;
             }
 
+            ClearProtective(binding);
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!TryUpdate(binding, nowUtc))
             {
@@ -652,10 +653,46 @@ public sealed class LhmProvider : IHardwareProvider, IProviderBreakdown
 
             foreach (var (src, dst) in binding.Sensors)
             {
-                dst.SetValue(Sanitize(src, dst), nowUtc);
+                var value = Sanitize(src, dst);
+                if (value is null && IsProtective(dst))
+                {
+                    continue; // 這次沒讀到：保留上一次的值與時間，過了新鮮時限自然失效
+                }
+
+                dst.SetValue(value, nowUtc);
             }
         }
     }
+
+    /// <summary>過熱保護用的溫度（有硬體極限的角色）。</summary>
+    private static bool IsProtective(Sensor sensor) => double.IsFinite(Control.SmartTuningTable.HardLimit(sensor.Role));
+
+    /// <summary>
+    /// LHM 讀取失敗時會保留上一次的值，看起來和剛讀到的一模一樣（SMBus 讀不到記憶體溫度、NVAPI 讀不到熱點都是如此），
+    /// 風扇就一直照著失敗前的溫度轉。過熱保護用的溫度在每次讀取前先清空，讀完仍是空的就是真的沒讀到。
+    /// </summary>
+    private void ClearProtective(Binding binding)
+    {
+        foreach (var (src, dst) in binding.Sensors)
+        {
+            if (!IsProtective(dst))
+            {
+                continue;
+            }
+
+            var type = src.GetType();
+            if (!_valueSetters.TryGetValue(type, out var property))
+            {
+                // ISensor.Value 只能讀，實作類別（internal）才有 setter
+                property = type.GetProperty(nameof(ISensor.Value)) is { CanWrite: true } writable ? writable : null;
+                _valueSetters[type] = property;
+            }
+
+            property?.SetValue(src, null);
+        }
+    }
+
+    private readonly Dictionary<Type, System.Reflection.PropertyInfo?> _valueSetters = new();
 
     /// <summary>
     /// 讀取一個元件。只供顯示的元件（網路、電池）讀取失敗時只略過它，不中斷這個週期其他元件的更新

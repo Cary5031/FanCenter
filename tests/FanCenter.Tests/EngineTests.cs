@@ -366,6 +366,27 @@ public sealed class EngineTests : IDisposable
         engine.Shutdown();
     }
 
+    [Fact]
+    public void SleepingGpuDoesNotReleaseTheLaptopFans()
+    {
+        // 筆電獨顯休眠時沒有 GPU 溫度是正常的：共用散熱模組的風扇繼續依 CPU 溫度控制
+        var laptop = new FakeLaptop();
+        using var hub = new HardwareHub(new IHardwareProvider[] { laptop }, NullLog.Instance);
+        var engine = new ControlEngine(hub, new AppConfig(), new ModelStore(null), new RecoveryJournal(null), NullLog.Instance);
+        engine.Initialize();
+        engine.UpdateConfig((c, r) => ConfigFactory.EnableSmart(c, r, AcousticProfile.Balanced, includePower: false));
+        var t0 = DateTime.UtcNow;
+        EngineSnapshot? s = null;
+        for (var t = 1; t <= 60; t++)
+        {
+            laptop.GpuFresh = t < 10;
+            s = engine.Step(t0.AddSeconds(t));
+        }
+
+        Assert.All(s!.Fans, f => Assert.True(f.Controlled, $"{f.FanId}：{f.Status}"));
+        engine.Shutdown();
+    }
+
     /// <summary>測試用獨立顯示卡：熱點溫度可直接設定，兩個吹同一片散熱器的可控風扇。</summary>
     private sealed class FakeGpu : IHardwareProvider
     {
@@ -412,6 +433,8 @@ public sealed class EngineTests : IDisposable
 
         public double Gpu { get; set; } = 60;
 
+        public bool GpuFresh { get; set; } = true;
+
         public string Name => "測試筆電";
 
         public string Status => "運作中";
@@ -433,7 +456,10 @@ public sealed class EngineTests : IDisposable
         public void Update(DateTime nowUtc)
         {
             _cpu!.SetValue(Cpu, nowUtc);
-            _gpu!.SetValue(Gpu, nowUtc);
+            if (GpuFresh)
+            {
+                _gpu!.SetValue(Gpu, nowUtc);
+            }
         }
 
         public void Dispose()

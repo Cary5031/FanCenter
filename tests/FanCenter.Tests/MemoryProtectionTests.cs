@@ -229,6 +229,56 @@ public sealed class MemoryProtectionTests : IDisposable
     }
 
     [Fact]
+    public void AuxFanKeepsTheSafeSpeedWhenOnlyTheMemoryTemperaturesGoSilent()
+    {
+        // 記憶體與 SSD 的溫度來自不同的來源：只有記憶體讀不到時，舊版只看 SSD，風扇停在最低轉速
+        var (sensors, ec, hub) = CreateX1Pro();
+        using (hub)
+        {
+            var engine = CreateEngine(hub);
+            engine.Initialize();
+            engine.UpdateConfig((c, r) =>
+            {
+                ConfigFactory.EnableSmart(c, r, AcousticProfile.Balanced, includePower: false);
+
+                // 已經拔掉的模組：設定還在，但沒有這個感測器，不能因此一直用安全轉速
+                c.Fans[AuxId].Smart.Constraints.Add(new ThermalConstraintConfig
+                {
+                    SensorId = "memory:removed/temperature/0", Role = SensorRole.MemoryModuleTemperature, Target = 60, Critical = 72,
+                });
+            });
+            var t0 = DateTime.UtcNow;
+            var t = 0;
+            EngineSnapshot Run(int seconds)
+            {
+                EngineSnapshot? s = null;
+                for (var i = 0; i < seconds; i++)
+                {
+                    s = engine.Step(t0.AddSeconds(++t));
+                }
+
+                return s!;
+            }
+
+            Run(20);
+            Assert.True(ec.Duties(X1ProEc.Aux)[0] < 60, "記憶體 50°C 時副風扇不需要 60%");
+
+            // 短暫中斷（10 秒）：不反應
+            sensors.ModulesFresh = false;
+            Assert.DoesNotContain("讀不到", Aux(Run(10)).Status);
+            var lost = Aux(Run(40));
+            Assert.Contains("讀不到", lost.Status);
+            Assert.Equal(new byte[] { 60, 60, 60, 60 }, ec.Duties(X1ProEc.Aux));
+
+            // 恢復讀值後回到智慧控溫
+            sensors.ModulesFresh = true;
+            Assert.DoesNotContain("讀不到", Aux(Run(90)).Status);
+            Assert.True(ec.Duties(X1ProEc.Aux)[0] < 60, $"恢復後 {ec.Duties(X1ProEc.Aux)[0]}%");
+            engine.Shutdown();
+        }
+    }
+
+    [Fact]
     public void CpuPowerGovernorWorksWithTheEcMainFan()
     {
         // CPU 風扇在 EC（主機板裝置）上，但負責 CPU 溫度：它到上限仍超溫時，智慧功耗調節要降低 CPU 功耗上限

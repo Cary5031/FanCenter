@@ -47,10 +47,13 @@ public sealed class PowerGovernor
         double excess = double.NegativeInfinity;
         string? governingName = null;
         var critical = false;
+        var unknown = false;
         foreach (var c in input.Constraints)
         {
             if (c.Temperature is not double raw)
             {
+                // 原本有資料、現在讀不到：限制功耗的可能正是它，其他溫度有餘裕不代表它也有
+                unknown |= _filters.ContainsKey(c.Name);
                 continue;
             }
 
@@ -100,7 +103,7 @@ public sealed class PowerGovernor
 
             state = $"{governingName} 超過目標 {excess:0.0}°C 且風扇已達上限 → 降低功耗";
         }
-        else if (limit < upper - 0.5 && excess < -2.5 && !input.FansSaturated)
+        else if (limit < upper - 0.5 && excess < -2.5 && !input.FansSaturated && !unknown)
         {
             _underSeconds += dt;
             _overSeconds = 0;
@@ -116,7 +119,7 @@ public sealed class PowerGovernor
         {
             _overSeconds = Math.Max(0, _overSeconds - dt);
             _underSeconds = Math.Max(0, _underSeconds - dt);
-            state = limit < upper - 0.5 ? "維持降載" : "全功耗運作";
+            state = limit >= upper - 0.5 ? "全功耗運作" : unknown ? "維持降載（有溫度讀不到）" : "維持降載";
         }
 
         return new GovernorOutput(Math.Round(limit), limit < upper - 0.5, state, governingName, excess);

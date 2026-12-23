@@ -48,6 +48,12 @@ public sealed class Sensor
 
     public DateTime LastUpdateUtc { get; private set; }
 
+    /// <summary>
+    /// 最後一筆有效讀值（<see cref="LastUpdateUtc"/> 那一刻的值）。漏讀一次時 <see cref="Value"/> 立刻變成 null，
+    /// 控制則沿用這個值到新鮮時限為止，不會因為一次讀取失敗就放開風扇。
+    /// </summary>
+    public double? LastValid { get; private set; }
+
     public string Unit => CustomUnit ?? SensorUnits.Of(Kind);
 
     public void SetValue(double? value, DateTime nowUtc)
@@ -61,6 +67,7 @@ public sealed class Sensor
         if (value is double x)
         {
             LastUpdateUtc = nowUtc;
+            LastValid = x;
             Min = Min is null ? x : Math.Min(Min.Value, x);
             Max = Max is null ? x : Math.Max(Max.Value, x);
         }

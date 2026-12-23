@@ -130,6 +130,9 @@ public sealed class SmartFanController
     /// <summary>修正達到此值（°C）時，溫度預測完全不採信模型（只看溫度趨勢）。</summary>
     internal const double CorrectionTrustSpan = 12;
 
+    /// <summary>開始控制時還沒有功耗資料，這麼多秒內補上就當作重新開始；更久則表示回授已經穩定。</summary>
+    internal const double LatePowerSeconds = 30;
+
     /// <summary>溫度在「目標 − 此值（°C）」以上、而且沒有在下降時，預測溫度不低於目前溫度。</summary>
     internal const double NoPullBand = 2;
 
@@ -146,11 +149,15 @@ public sealed class SmartFanController
     public SteadyStateModel? ModelFor(string sensorId) =>
         _runtimes.TryGetValue(sensorId, out var rt) ? rt.Model : null;
 
-    public void ResetIntegrators()
+    /// <summary>
+    /// 重新開始控制（模式切換、寫入失敗後的暫停、睡眠喚醒）：清掉積分與所有依時間累積的訊號。
+    /// 中斷前後的讀值不連續，接在一起會變成「一秒升四十度」，誤判過熱或模型錯誤。學到的模型與修正量保留。
+    /// </summary>
+    public void Restart()
     {
         foreach (var rt in _runtimes.Values)
         {
-            rt.Initialized = false;
+            rt.Restart();
         }
     }
 
@@ -177,7 +184,7 @@ public sealed class SmartFanController
                 {
                     rt.Initialized = false;
                     rt.Temp.Reset();
-                    rt.OffsetReady = false;
+                    rt.EvidenceReady = false;
                     rt.RisingSeconds = 0;
                 }
 
@@ -202,20 +209,21 @@ public sealed class SmartFanController
             var slope = Math.Clamp(rt.Temp.Slope, -1.5, 4.0);
             if (hasPower)
             {
-                UpdateCorrection(rt, cfg, input.Ambient, temp, slope, power, load, duty01, dt);
+                UpdateCorrection(rt, cfg, input.Ambient, input.MinDuty, temp, slope, power, load, duty01, dt);
             }
 
             var terms = EvaluateModel(rt, cfg, input.Ambient, hasPower, temp, slope, power, load, duty01);
 
             if (input.Learning && hasPower && rt.Detector.Add(temp, power, load, duty01, dt) is { } s)
             {
-                var before = CorrectionReference(rt, input.Ambient, power, load, duty01);
+                var before = BlendedSteady(rt, input.Ambient, rt.Model.LearnedShare, power, load, duty01);
                 rt.Model.Observe(s.Power, s.Load, s.Duty, s.Temperature - input.Ambient);
                 _models?.MarkDirty();
 
                 // 模型學到較高的穩態溫度：那部分偏差已由模型自己解釋，修正量扣掉同樣的量，修正後的穩態不跳動
-                var shift = CorrectionReference(rt, input.Ambient, power, load, duty01) - before;
-                rt.Offset -= shift;
+                var shift = BlendedSteady(rt, input.Ambient, rt.Model.LearnedShare, power, load, duty01) - before;
+                rt.ReferenceFast += shift;
+                rt.ReferenceSlow += shift;
                 if (shift > 0)
                 {
                     rt.Correction = Math.Max(0, rt.Correction - shift);
@@ -234,6 +242,24 @@ public sealed class SmartFanController
 
             var (confidence, correction, steady, predicted, error, feedforward) = terms;
 
+            rt.SinceInitialized += dt;
+            if (rt.Initialized && rt.HadPower != hasPower)
+            {
+                if (hasPower && rt.StartedWithoutPower && rt.SinceInitialized < LatePowerSeconds)
+                {
+                    // 剛開始控制時還沒有功耗：積分只是拿目前轉速猜的，用它抵銷前饋會讓風扇在高負載時慢半拍
+                    rt.Initialized = false;
+                }
+                else
+                {
+                    // 功耗資料中斷或恢復：前饋整個消失或出現，差額由積分吸收，風扇不跳動
+                    rt.Integral += rt.Feedforward - feedforward;
+                }
+            }
+
+            rt.HadPower = hasPower;
+            rt.Feedforward = feedforward;
+
             // 積分項＝這個條件自己的「模型殘差」：溫度剛好等於目標時，前饋之外還需要多少轉速。
             // 範圍讓「前饋＋積分」落在 0..上限之間。
             var proportional = tuning.Kp * error;
@@ -247,6 +273,8 @@ public sealed class SmartFanController
                     ? input.AppliedDuty - feedforward - proportional
                     : hasPower ? 0 : input.AppliedDuty;
                 rt.Initialized = true;
+                rt.StartedWithoutPower = !hasPower;
+                rt.SinceInitialized = 0;
             }
 
             rt.Integral = Math.Clamp(rt.Integral, integralMin, integralMax);
@@ -278,7 +306,8 @@ public sealed class SmartFanController
 
         // 只有主導輸出的條件積分；其他條件凍結（積分只代表自己模型的殘差，不被別的條件污染）。
         // 防飽和：輸出已頂到上下限（含跟隨其他風扇到上限）、跟隨其他風扇、或升速被聲學限速時不積分。
-        // 積分區間：溫度遠低於目標（升溫暫態）時不累積負誤差，以免抵銷模型前饋。
+        // 積分區間：溫度遠低於目標（升溫暫態）時不累積負誤差，以免抵銷模型前饋。積分是正的時候例外：
+        // 那是之前較難散熱的負載留下的加成，不往下收的話，風扇會停在用不著的高轉速、溫度卻低於目標十幾度。
         // 趨勢閘：溫度已經自己朝目標移動（低於目標且仍在升溫、或高於目標且正在降溫）時不積分——
         // 那是熱慣性造成的暫態誤差，不是模型誤差；等溫度停下來還有落差才修正。
         var followingAtMax = following && command >= input.MaxDuty - 0.5;
@@ -293,8 +322,10 @@ public sealed class SmartFanController
             var zone = selected.Error >= -IntegralZoneFull
                 ? 1.0
                 : Math.Clamp(1 - ((-selected.Error - IntegralZoneFull) / (IntegralZoneEnd - IntegralZoneFull)), 0, 1);
+            var integral = selected.Runtime.Integral;
+            var step = selected.Runtime.Tuning.Ki * selected.Error * dt;
             selected.Runtime.Integral = Math.Clamp(
-                selected.Runtime.Integral + (selected.Runtime.Tuning.Ki * selected.Error * dt * zone),
+                step < 0 && integral > 0 ? Math.Max(0, integral + step) : integral + (step * zone),
                 -selected.Feedforward,
                 Math.Max(input.MinDuty, input.MaxDuty) - selected.Feedforward);
         }
@@ -344,77 +375,81 @@ public sealed class SmartFanController
     private static double Trust(double correction) => Math.Clamp(1 - (correction / CorrectionTrustSpan), 0, 1);
 
     /// <summary>
-    /// 有效模型的穩態溫度（未含修正）＝學到的模型與物理先驗依信心度加權：資料還少或模型擬合不好（信心低）時
-    /// 退回先驗，不會被一個擬合失敗的模型帶著跑。
+    /// 有效模型的穩態溫度（未含修正）＝學到的模型與物理先驗加權：資料還少，或模型擬合不好而且先驗比較準時
+    /// 退回先驗，不會被一個擬合失敗的模型帶著跑（比重見 <see cref="SteadyStateModel.LearnedShare"/>）。
     /// </summary>
-    private static double BlendedSteady(Runtime rt, double ambient, double confidence, double power, double load, double duty01) =>
-        ambient + (confidence * rt.Model.PredictRise(power, load, duty01)) + ((1 - confidence) * rt.PriorModel.PredictRise(power, load, duty01));
-
-    /// <summary>模型修正的比較基準：目前的模型穩態（未含修正）＋風扇轉速改變後溫度還沒反映的部分。</summary>
-    private static double CorrectionReference(Runtime rt, double ambient, double power, double load, double duty01) =>
-        BlendedSteady(rt, ambient, rt.Model.Confidence, power, load, duty01) + rt.FanLag;
+    private static double BlendedSteady(Runtime rt, double ambient, double share, double power, double load, double duty01) =>
+        ambient + (share * rt.Model.PredictRise(power, load, duty01)) + ((1 - share) * rt.PriorModel.PredictRise(power, load, duty01));
 
     /// <summary>
     /// 模型修正。學到的模型（或先驗）可能低估高功耗時的溫度：模型只用「準穩態」資料學習，
     /// 而 LLM 推論的功耗一陣一陣的，永遠算不上準穩態，所以學到的多半是閒置與穩定負載時的工作點，
     /// 推到高功耗時往往太樂觀（例如預測 76–80°C，實際衝到 92°C 以上還在升）。
     /// <para>
-    /// 「實測 − 模型穩態」（平滑後）若在溫度持續上升時仍高於目前的修正量，就代表模型低估了：
+    /// 「實測 − 模型預期」（平滑後）若在溫度持續上升時仍高於目前的修正量，就代表模型低估了：
     /// 修正量跟上這個差值（前饋與預測都改用「模型＋修正」，可信度也跟著打折）。
-    /// 溫度穩定、而且明顯低於「模型＋修正」時，修正慢慢減少；溫度遠低於目標時維持不變，
-    /// 下一次負載一來就直接用上。
+    /// 溫度穩定、而且明顯低於「模型＋修正」時，修正慢慢減少；閒置時維持不變，下一次負載一來就直接用上。
     /// </para>
+    /// <para>
+    /// 模型算的是穩態，溫度卻要經過熱時間常數才跟上，直接相比會把還沒反映的部分當成模型錯誤：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>風扇加速：穩態馬上變低，溫度一兩分鐘後才降。誤判會讓修正提高 → 前饋提高 → 風扇再加速，形成正回饋。
+    /// 所以把轉速造成的差額記在 <see cref="Runtime.FanLag"/>，依熱時間常數衰減。</item>
+    /// <item>功耗降低：同樣是穩態先降、溫度後降。所以另外記下模型預期的溫度走勢（<see cref="Runtime.ReferenceSlow"/>，
+    /// 穩態依熱時間常數平滑），和目前的穩態取較高者當基準。推論的功耗幾秒一變，兩者的平均相同，不影響判斷。</item>
+    /// <item>功耗升高：基準直接跳到新的穩態（比較保守，不會把正常的升溫當成證據）。</item>
+    /// <item>剛開始控制：不知道之前的負載，先假設目前的溫度就是模型預期的。</item>
+    /// </list>
     /// </summary>
-    private static void UpdateCorrection(Runtime rt, ThermalConstraintConfig cfg, double ambient, double temp, double slope, double power, double load, double duty01, double dt)
+    private static void UpdateCorrection(Runtime rt, ThermalConstraintConfig cfg, double ambient, double minDuty, double temp, double slope, double power, double load, double duty01, double dt)
     {
-        // 風扇轉速的影響要經過熱時間常數才反映到溫度：風扇一加速，模型馬上算出較低的穩態，
-        // 實際溫度卻要一兩分鐘才降下來——直接比會把這段延遲誤判成「模型太樂觀」，
-        // 修正量提高 → 前饋提高 → 風扇再加速，形成正回饋。所以記下「轉速改變造成、溫度還沒反映」的部分，
-        // 依熱時間常數衰減，基準＝目前的模型穩態＋這段延遲。功耗的變化直接反映（升功耗時基準先跳上去，比較保守）。
-        var confidence = rt.Model.Confidence;
-        var steadyNow = BlendedSteady(rt, ambient, confidence, power, load, duty01);
-        if (!rt.OffsetReady)
+        var share = rt.Model.LearnedShare;
+        var steadyNow = BlendedSteady(rt, ambient, share, power, load, duty01);
+        if (!rt.EvidenceReady)
         {
             rt.FanLag = 0;
+            rt.FilteredTemperature = temp;
+            rt.ReferenceFast = rt.ReferenceSlow = Math.Max(steadyNow, temp);
+            rt.EvidenceReady = true;
         }
         else
         {
-            var steadyBefore = BlendedSteady(rt, ambient, confidence, power, load, rt.PreviousDuty);
-            rt.FanLag = (rt.FanLag * Math.Exp(-dt / rt.Tuning.TimeConstant)) - (steadyNow - steadyBefore);
+            var slow = Math.Exp(-dt / rt.Tuning.TimeConstant);
+            var fast = Math.Exp(-dt / CorrectionFilterSeconds);
+            var steadyBefore = BlendedSteady(rt, ambient, share, power, load, rt.PreviousDuty);
+            rt.FanLag = (rt.FanLag * slow) - (steadyNow - steadyBefore);
+            rt.FilteredTemperature += (temp - rt.FilteredTemperature) * (1 - fast);
+            rt.ReferenceFast += (steadyNow + rt.FanLag - rt.ReferenceFast) * (1 - fast);
+            rt.ReferenceSlow += (steadyNow - rt.ReferenceSlow) * (1 - slow);
         }
 
         rt.PreviousDuty = duty01;
-        var observed = temp - (steadyNow + rt.FanLag);
-        if (!rt.OffsetReady)
-        {
-            rt.Offset = observed;
-            rt.OffsetReady = true;
-        }
-        else
-        {
-            rt.Offset += (observed - rt.Offset) * (1 - Math.Exp(-dt / CorrectionFilterSeconds));
-        }
+        var offset = rt.FilteredTemperature - Math.Max(rt.ReferenceFast, rt.ReferenceSlow);
 
-        // 溫度已經在目標附近（離目標 15°C 以內）才看：離目標很遠時模型準不準不影響控制，
+        // 溫度已經在目標附近（離目標 15°C 以內）才提高：離目標很遠時模型準不準不影響控制，
         // 負載結束、溫度往下掉的過程也不會被當成證據
         var settle = rt.Tuning.SteadyMaxSlope;
         var relevant = temp >= cfg.Target - CorrectionBand;
-        if (relevant && slope > settle && rt.Offset > rt.Correction)
+        if (relevant && slope > settle && offset > rt.Correction)
         {
-            // 高於模型的穩態卻還在升溫：模型確實低估（模型正確時，溫度在穩態以上只會往下走）
+            // 高於模型的預期卻還在升溫：模型確實低估（模型正確時，溫度在穩態以上只會往下走）
             rt.RisingSeconds += dt;
             if (rt.RisingSeconds >= CorrectionConfirmSeconds)
             {
-                rt.Correction = Math.Min(MaxCorrection, rt.Offset);
+                rt.Correction = Math.Min(MaxCorrection, offset);
             }
 
             return;
         }
 
         rt.RisingSeconds = 0;
-        if (relevant && Math.Abs(slope) <= settle && rt.Offset < rt.Correction - CorrectionDecayBand)
+
+        // 過大的修正會讓風扇太快、溫度停在離目標很遠的地方：前饋還在推高轉速時也要能減少，否則會一直吵下去
+        var driving = rt.Feedforward > minDuty + 0.5;
+        if ((relevant || driving) && Math.Abs(slope) <= settle && offset < rt.Correction - CorrectionDecayBand)
         {
-            rt.Correction = Math.Max(Math.Max(0, rt.Offset + CorrectionDecayBand), rt.Correction - (CorrectionDecayRate * dt));
+            rt.Correction = Math.Max(Math.Max(0, offset + CorrectionDecayBand), rt.Correction - (CorrectionDecayRate * dt));
         }
     }
 
@@ -423,13 +458,14 @@ public sealed class SmartFanController
     {
         var tuning = rt.Tuning;
         var confidence = hasPower ? rt.Model.Confidence : 0;
+        var share = hasPower ? rt.Model.LearnedShare : 0;
         var correction = hasPower ? rt.Correction : 0;
 
         // 模型被實測推翻得越多（修正越大），溫度預測越不採信它，改看溫度趨勢
         // （和尚未學習的模型一樣，最低保留先驗權重）
         var trust = Trust(correction);
         var predictWeight = hasPower ? Math.Max(confidence * trust, PriorPredictionWeight) : 0;
-        double? steady = hasPower ? BlendedSteady(rt, ambient, confidence, power, load, duty01) + correction : null;
+        double? steady = hasPower ? BlendedSteady(rt, ambient, share, power, load, duty01) + correction : null;
 
         // 預測：模型的一階響應（穩態＋時間常數）與斜率外推加權；模型越可信權重越高。
         // 斜率外推也用一階系統的形式（T + τ·斜率·(1−e^(−H/τ))）：短視窗≈線性外推，
@@ -455,8 +491,8 @@ public sealed class SmartFanController
         if (hasPower)
         {
             var allowedRise = cfg.Target - 1.0 - ambient - correction;
-            feedforward = (confidence * RequiredPercent(rt.Model, rt, load, allowedRise))
-                          + ((1 - confidence) * RequiredPercent(rt.PriorModel, rt, load, allowedRise));
+            feedforward = (share * RequiredPercent(rt.Model, rt, load, allowedRise))
+                          + ((1 - share) * RequiredPercent(rt.PriorModel, rt, load, allowedRise));
         }
 
         return new ModelTerms(confidence * trust, correction, steady, predicted, error, feedforward);
@@ -574,10 +610,29 @@ public sealed class SmartFanController
         /// <summary>模型修正（°C，≥ 0）：加在模型穩態預測上的量。</summary>
         public double Correction { get; set; }
 
-        /// <summary>平滑後的「實測 − 模型穩態」（°C）。</summary>
-        public double Offset { get; set; }
+        /// <summary>判斷模型修正用的濾波器已經有初值。</summary>
+        public bool EvidenceReady { get; set; }
 
-        public bool OffsetReady { get; set; }
+        /// <summary>平滑後的溫度（和 <see cref="ReferenceFast"/> 用同一個時間常數，兩者才能相減）。</summary>
+        public double FilteredTemperature { get; set; }
+
+        /// <summary>平滑後的「模型穩態＋<see cref="FanLag"/>」（未含修正）。</summary>
+        public double ReferenceFast { get; set; }
+
+        /// <summary>模型預期的溫度走勢：穩態依熱時間常數平滑（未含修正）。</summary>
+        public double ReferenceSlow { get; set; }
+
+        /// <summary>上一週期的前饋（%）。</summary>
+        public double Feedforward { get; set; }
+
+        /// <summary>上一週期有功耗資料。</summary>
+        public bool HadPower { get; set; }
+
+        /// <summary>積分的初值是在沒有功耗資料時決定的。</summary>
+        public bool StartedWithoutPower { get; set; }
+
+        /// <summary>積分決定初值後經過的秒數。</summary>
+        public double SinceInitialized { get; set; }
 
         /// <summary>上一週期的風扇轉速（0..1）。</summary>
         public double PreviousDuty { get; set; }
@@ -587,5 +642,18 @@ public sealed class SmartFanController
 
         /// <summary>「升溫中且高於模型＋修正」已持續的秒數。</summary>
         public double RisingSeconds { get; set; }
+
+        public void Restart()
+        {
+            Initialized = false;
+            EvidenceReady = false;
+            RisingSeconds = 0;
+            PowerHold = 0;
+            LoadHold = 0;
+            Temp.Reset();
+            Power.Reset();
+            Load.Reset();
+            Detector.Reset();
+        }
     }
 }
