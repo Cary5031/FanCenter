@@ -399,6 +399,7 @@
 | 2026-12-23 | 開發機的狀態網頁服務更新成 v1.9.0（FanCenter 本身維持 v1.8.0，因為功能相同，不必停止風扇控制） | 本機 Release 建置 0 警告、340 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.9.0+7ace078`，`FanCenter.exe` 內含 .NET 9.0.23。用下載回來的 zip 以 Windows PowerShell 5.1 更新，存取金鑰、`settings.json`、`kid`、歷史都保留，事件記錄沒有警告。經公開網址：4 個腳本與樣式和發布檔相同，沒有金鑰 401、http 308，390 寬換風格與重新整理都正常 |
 | 2026-12-23 | 開發機的 FanCenter 也更新成 v1.9.0（使用者要求；程式和 v1.8.0 相同，只有版本號不同） | 安裝的檔案與 GitHub 附件的 SHA-256 相同。`--exit` 1 秒內結束：兩張轉速表寫回 BIOS 預設、兩個 GPU 風扇交還驅動（v1.8.0 這次跑了約 31 小時，EC 重試 2302 次）。排程啟動後 8 秒內 4 個風扇都取得控制，沒有警告；`config.json` 與 `models.json` 沒有改變，經公開網址讀到 13 個裝置、沒有警示。重新啟動後 20 秒內，CPU 的模型修正升到上限附近（+24–25°C，可信度顯示 0%），見〈8.〉 |
 | 2026-12-23 | 開發機的 FanCenter 更新成 v1.9.1（先裝同一個檔案、實機確認後才公開發布） | Debug 與 Release 建置 0 警告、393 個測試通過。安裝的檔案與 GitHub 附件的 SHA-256 相同，ProductVersion `1.9.1+80f062f`，內含 .NET 9.0.23。`--exit` 1 秒內結束，排程啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變。觀察 200 秒（中間跑測試當 CPU 負載，最高 88°C）：8 個溫度都沒有漏讀，沒有警示與警告。CPU 的模型修正一開始仍到 +25°C，因為舊的 `models.json` 沒有先驗的誤差紀錄；收到第一筆準穩態樣本後立刻降到 +5.8°C（先驗誤差約 20°C、學到的模型約 5°C），之後紀錄在檔案裡。用更新後的模型重播最近 30 分鐘的實機資料：修正頂到上限的時間 1600 → 0 秒 |
+| 2026-12-23 | 開發機的狀態網頁服務也更新成 v1.9.1（使用者要求；功能和 v1.9.0 相同） | 用 GitHub 下載回來的 zip 以 Windows PowerShell 5.1 更新，中斷約 2 秒。存取金鑰、`settings.json`、私鑰、歷史（48 個序列）都保留，`kid` 相同，事件記錄沒有警告。經公開網址：兩邊都是 `1.9.1+80f062f`、13 個裝置、4 個風扇由軟體控制，4 個腳本與樣式和發布檔相同，沒有金鑰或金鑰錯誤 401、http 308 |
 
 ---
 
@@ -420,7 +421,7 @@
   - **還原成 v1.6.0**：用 `gh release download v1.6.0` 或工作目錄 `publish\release-1.6.0\` 裡的檔案（`publish\` 不進 git），照下面的更新步驟 5、6 換回去。v1.6.0 的狀態 API 沒有 `correction` 欄位，網頁會直接不顯示修正。
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.9.0（`1.9.0+7ace078`，2026-12-23 從 Release 的 `FanCenter.Web-1.9.0.zip` 更新；要還原就用 `publish\release-1.8.0\` 的 zip 再安裝一次，v1.8.0 沒有風格選單），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.9.1（`1.9.1+80f062f`，2026-12-23 23:42 從 Release 的 `FanCenter.Web-1.9.1.zip` 更新，功能和 v1.9.0 相同；要還原就用 `publish\release-1.9.0\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
