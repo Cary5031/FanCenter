@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-22，對應 v1.8.0（`2a44998`，從入口網站登入）
+- 最後更新：2026-12-23，對應 v1.9.0（`7ace078`，狀態網頁的風格切換）
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -42,7 +42,7 @@
 - Release 的附件（v1.6.0 起）：`FanCenter.exe`，以及 `FanCenter.Web-<版本>.zip`（`publish\web` 的內容加上 `tools\install-web.ps1`，放在 zip 的根目錄；安裝腳本發現旁邊有 `FanCenter.Web.exe` 就直接用它所在的資料夾）。
 
 - 執行檔的 ProductVersion 內含 commit，例如 `1.2.0+7ed8ad3…`，可以用來確認執行檔是從哪個 commit 建置的：`(Get-Item FanCenter.exe).VersionInfo.ProductVersion`。
-- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個，v1.6.1 是 252 個，v1.7.0 是 264 個，v1.8.0 是 338 個）。
+- 驗收標準：Debug 與 Release 都是 0 個警告；全部測試通過（v1.2.0 是 125 個，v1.2.1 是 132 個，v1.3.0 是 182 個，v1.4.0 是 209 個，v1.5.0 是 241 個，v1.6.0 是 245 個，v1.6.1 是 252 個，v1.7.0 是 264 個，v1.8.0 是 338 個，v1.9.0 是 340 個）。
 - **發佈前確認執行檔內含的 .NET 版本**：單一執行檔會內含「建置用的 SDK 所知道的最新 .NET 9 修補版」，SDK 太舊就會包進舊的執行環境。第二台測試機的 SDK 9.0.304 只知道 9.0.8，v1.4.0 是加上 `-p:RuntimeFrameworkVersion=9.0.23`（當時 NuGet 上最新的 9.0 修補版，和 v1.3.0 相同）重新發佈的。檢查方式：在執行檔裡搜尋 `runtimepack.Microsoft.NETCore.App.Runtime.win-x64/` 後面的版本。不要把版本寫死在發佈設定檔，否則以後會被釘在舊版。
 
 ---
@@ -81,6 +81,8 @@
 | `e9f65a2` | v1.7.0 | 版本 1.7.0：顯示卡記憶體用量的發布版 |
 | `073400d` | | 狀態網頁：從入口網站帶入加密的存取金鑰登入，預設不啟用（細節見下） |
 | `2a44998` | v1.8.0 | 版本 1.8.0：從入口網站登入的發布版（`FanCenter.exe` 只有版本號不同） |
+| `40c619c` | | 狀態網頁：可切換的視覺風格，加入「夜城」（細節見下） |
+| `7ace078` | v1.9.0 | 版本 1.9.0：風格切換的發布版（`FanCenter.exe` 只有版本號不同） |
 
 ### X1 Pro 支援（`b136fd0`）的內容與脈絡
 
@@ -238,6 +240,16 @@
 - **測試的加密端和解密端共用金鑰排程**，單靠它們互測抓不到排程寫錯；`AcceptsTokenFromIndependentHpkeImplementation` 的固定向量來自 Python `cryptography` 50.0.1，不要刪。
 - 測試專案從這次起參考 `FanCenter.Web`（以前網頁服務沒有單元測試）。
 
+### 狀態網頁的風格切換（`40c619c`，v1.9.0）的內容與脈絡
+
+提案與排除的做法寫在 `sdd/archive/2026-12-23-web-themes/`，這裡只記重點。
+
+- **使用者要求（2026-12-23）**：視覺風格做成可切換，加入使用者自己定版的「夜城」風格。硬規則：不要掃描線、掃描光束與雨絲；面板不透明；霓虹只在邊緣；動態慢而輕；可讀性優先於特效。改這個風格時要守住。
+- **新增風格**：`theme.js` 的 `THEMES` 加一筆、寫 `theme-<id>.css`、在 `index.html` 引用、加進 `IndexPage.Assets`。`IndexPageTests` 會檢查漏掉的部分。
+- **app.js 不要再寫死色碼**：儀表與橫條用 `--r-*`、`--b-*` 變數，否則換風格時不會跟著變。
+- **CSS 優先順序**：`:is()` 的優先順序取括號裡最高的那個。夜城的切角元件把變數預設值寫在 `:where()`，各元件才蓋得過；原本全寫在 `:is()`，登入按鈕變成深底深字看不見。
+- **切角（`clip-path`）會裁掉外側的陰影與焦點外框**，所以夜城的光暈畫在內緣，焦點外框用負的 `outline-offset`。
+
 ---
 
 ## 4. Minisforum AI X1 Pro 硬體知識
@@ -334,6 +346,8 @@
 | 2026-12-22 | 開發機從 `1.7.0-dev` 更新成 v1.7.0（FanCenter 與狀態網頁服務） | 本機 Release 建置 0 警告、264 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.7.0+e9f65a2`，內含 .NET 9.0.23。`--exit` 1 秒內結束，排程啟動後 10 秒內 4 個風扇都取得控制，沒有警告。`/api/status` 有 13 個裝置：多出來的是 USB 連接的 UPS，Windows 把它當成電池，LHM 讀得到電量與電池電壓（容量是固定的 100 mWh，不是實際值）。兩張卡的記憶體角色各一個感測器。網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，金鑰與歷史保留。外部經 Cloudflare 讀到兩邊都是 `1.7.0+e9f65a2`；首頁引用 `app.js?v=f45dca6ca040`（app.js 和 `1.7.0-dev` 相同）；沒帶金鑰 401；`http://` 仍 308 |
 | 2026-12-22 | 開發機的狀態網頁服務更新成本機建置 `1.8.0-dev+7012932`（內容和 `073400d` 相同，當時還沒提交；FanCenter 本身沒動） | Debug 與 Release 建置 0 警告、337 個測試通過（之後再加 1 個同時送出的測試，共 338 個）。`settings.json` 啟用入口網站登入，私鑰檔權限只有 SYSTEM、Administrators、服務 SID；再安裝一次後 `kid`、權限、設定都不變，存取金鑰與歷史保留。用 Python 扮演入口網站、經 Cloudflare 測試：有效的內容 303 到 `/`，Cookie 是 HttpOnly／Secure／SameSite=Lax、12 小時，讀得到 13 個裝置；重放、Origin 是 null 或沒有、`aud` 錯誤、過期、金鑰錯誤、啟動 60 秒內都是 400 且沒有 Cookie；沒帶 Cookie 401，`http://` 仍 308。事件記錄沒有金鑰或密文。無頭 Edge 在測試執行個體上走過新分頁表單 POST。還沒有從實際的入口網站按過 |
 | 2026-12-22 | 開發機更新成 v1.8.0（FanCenter 與狀態網頁服務） | 本機 Release 建置 0 警告、338 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.8.0+2a44998`，內含 .NET 9.0.23。`--exit` 1 秒內結束（EC 重試 82 次），排程啟動後 12 秒內 4 個風扇都取得控制，沒有警告，`config.json` 沒有改變。網頁服務用 Release 的 zip 以 Windows PowerShell 5.1 更新，存取金鑰、私鑰、`settings.json` 都不變，`kid` 相同。經 Cloudflare 重跑入口網站登入的測試，結果和上一列相同；兩邊都是 `1.8.0+2a44998`、13 個裝置 |
+| 2026-12-23 | 開發機的狀態網頁服務更新成本機建置 `1.9.0-dev+9a547fe`（內容和 `40c619c` 相同，當時還沒提交；FanCenter 本身沒動，仍是 v1.8.0） | Debug 與 Release 建置 0 警告、340 個測試通過。服務中斷約 2 秒，存取金鑰、`settings.json`、`kid`、歷史（48 個序列）都保留，13 個裝置、4 個風扇由軟體控制。經公開網址：4 個腳本與樣式都帶內容雜湊而且內容和建置相同；沒有金鑰 401、http 308；無頭 Edge 換風格、重新整理後保留、換回預設都正常，390 寬沒有水平溢出。還沒在實機手機上確認流暢度與耗電 |
+| 2026-12-23 | 開發機的狀態網頁服務更新成 v1.9.0（FanCenter 本身維持 v1.8.0，因為功能相同，不必停止風扇控制） | 本機 Release 建置 0 警告、340 個測試通過。GitHub 附件的 digest 與本機 SHA-256 相同，ProductVersion `1.9.0+7ace078`，`FanCenter.exe` 內含 .NET 9.0.23。用下載回來的 zip 以 Windows PowerShell 5.1 更新，存取金鑰、`settings.json`、`kid`、歷史都保留，事件記錄沒有警告。經公開網址：4 個腳本與樣式和發布檔相同，沒有金鑰 401、http 308，390 寬換風格與重新整理都正常 |
 
 ---
 
@@ -341,7 +355,7 @@
 
 - **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
 - **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - 2026-12-22 11:37 起是 v1.8.0 的 Release 檔案：`1.8.0+2a44998`，SHA-256 `0fb28747912264756c289a5702781b060bf2c6c1c4fe914df954ba326447fe2e`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.8.0\` 有同樣的兩個附件。
+  - 2026-12-22 11:37 起是 v1.8.0 的 Release 檔案（v1.9.0 的功能相同，所以沒有更新）：`1.8.0+2a44998`，SHA-256 `0fb28747912264756c289a5702781b060bf2c6c1c4fe914df954ba326447fe2e`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.8.0\` 有同樣的兩個附件。
   - **還原成 v1.7.0**：用 `gh release download v1.7.0` 或工作目錄 `publish\release-1.7.0\` 裡的檔案，照下面的更新步驟 5、6 換回去。FanCenter 本身兩版功能相同。
   - 2026-12-22 09:54 到 11:37 是 v1.7.0 的 Release 檔案：`1.7.0+e9f65a2`，SHA-256 `2e94f6822df89bb7f2f9958f12ed6314d5391f8d155e72c948d11aa51ecf8e4f`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.7.0\` 有同樣的兩個附件。
   - 同一天 09:45–09:54 裝的是發布前的本機建置 `1.7.0-dev+359996a`（程式碼和 v1.7.0 相同，只差版本號）。
@@ -351,7 +365,7 @@
   - **還原成 v1.6.0**：用 `gh release download v1.6.0` 或工作目錄 `publish\release-1.6.0\` 裡的檔案（`publish\` 不進 git），照下面的更新步驟 5、6 換回去。v1.6.0 的狀態 API 沒有 `correction` 欄位，網頁會直接不顯示修正。
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.8.0（`1.8.0+2a44998`，2026-12-22 從 Release 的 `FanCenter.Web-1.8.0.zip` 更新；要還原就用 `publish\release-1.7.0\` 的 zip 再安裝一次，v1.7.0 會忽略 `settings.json`，不能從入口網站登入），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.9.0（`1.9.0+7ace078`，2026-12-23 從 Release 的 `FanCenter.Web-1.9.0.zip` 更新；要還原就用 `publish\release-1.8.0\` 的 zip 再安裝一次，v1.8.0 沒有風格選單），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
