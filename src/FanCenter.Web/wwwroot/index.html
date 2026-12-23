@@ -9,9 +9,13 @@
   <title>FanCenter 狀態</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="theme-night.css">
+  <script src="theme.js"></script>
   <script src="app.js" defer></script>
 </head>
 <body>
+  <div id="backdrop" aria-hidden="true"><i class="halo"></i><i class="circuit"></i><canvas></canvas></div>
+
   <main id="login" class="login" hidden>
     <form id="login-form" class="login-card hud t-cyan" autocomplete="on">
       <div class="login-brand">
@@ -27,6 +31,7 @@
       <input id="key" name="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="characters" required>
       <button type="submit" id="login-button" class="primary">登入</button>
       <p id="login-error" class="form-error" role="alert"></p>
+      <label class="style-pick"><span>風格</span><select data-theme-select aria-label="視覺風格"></select></label>
     </form>
   </main>
 
@@ -40,11 +45,16 @@
         <span id="sim-chip" class="chip c-violet" hidden>模擬硬體</span>
         <span id="smart-chip" class="chip smart-chip" hidden></span>
         <span id="host-state" class="chip state" role="status"></span>
+        <label class="style-pick"><span>風格</span><select data-theme-select aria-label="視覺風格"></select></label>
         <button id="logout" class="ghost" type="button">登出</button>
       </div>
     </header>
 
     <div class="page">
+      <div class="hudline" aria-hidden="true">
+        <span>NIGHT CITY // THERMAL LINK</span>
+        <span class="hudline-tags"><span id="hudline-link"><i></i><span></span></span><span id="hudline-alert" hidden></span><span id="hudline-dev"></span><span id="hudline-fan"></span></span>
+      </div>
       <div class="page-head">
         <div>
           <div class="kicker">SYS <span class="slash">//</span> OVERVIEW · 系統總覽</div>

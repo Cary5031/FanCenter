@@ -1,4 +1,5 @@
-/* FanCenter 狀態網頁：與桌面程式相同的深空 HUD 風格（只有深色）。
+/* FanCenter 狀態網頁：版面、元件與預設風格「深空 HUD」（與桌面程式相同，只有深色）。
+   其他風格寫在各自的 theme-*.css，用 :root[data-theme="…"] 蓋過這裡的變數與外觀；清單在 theme.js。
    趨勢圖的類別色取桌面程式的色相、調到深色背景建議的亮度帶，已用 dataviz 驗證器檢查（色盲、對比都通過）。
    狀態色只用在狀態，而且一定搭配圖示與文字。 */
 :root {
@@ -24,6 +25,24 @@
   --s4: #78af05;
   --s5: #9f83ff;
   --s6: #e97737;
+  /* 儀表（r-）與橫條（b-）的角色色，與桌面程式的 Ui 色票相同 */
+  --r-cpu: #00ffc6;
+  --r-gpu-core: #00e5ff;
+  --r-gpu-hot: #ff8a4c;
+  --r-gpu-mem: #9b7cff;
+  --r-system: #5ab4ff;
+  --r-dimm: #f472d0;
+  --r-ssd: #a3e635;
+  --b-power: #ffb547;
+  --b-cpu: #00ffc6;
+  --b-core: #00e5ff;
+  --b-memctrl: #9b7cff;
+  --b-duty: #c9ddee;
+  --b-system: #5ab4ff;
+  --b-memory: #9b7cff;
+  --b-storage: #a3e635;
+  --b-vram: #f472d0;
+  --b-shared: #5ab4ff;
   --hud: "Bahnschrift", "DIN Alternate", "Barlow", "Segoe UI", "Microsoft JhengHei UI", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
   --ui: "Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", "Segoe UI", system-ui, sans-serif;
 }
@@ -54,7 +73,7 @@ button, input { font: inherit; color: inherit; }
 .muted { color: var(--dim); }
 .small { font-size: 12px; }
 
-button:focus-visible, input:focus-visible, summary:focus-visible, .plot:focus-visible {
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, .plot:focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
@@ -204,9 +223,28 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .plot:focus-vi
   border: 1px solid var(--line-2);
   border-radius: 2px;
   color: var(--dim);
+  white-space: nowrap;
   cursor: pointer;
 }
 .ghost:hover { color: var(--cyan); border-color: var(--cyan); }
+
+/* ───────── 風格選單（標題列與登入頁） ───────── */
+.style-pick { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; white-space: nowrap; }
+.style-pick select {
+  padding: 2px 6px 3px;
+  font: inherit;
+  color: var(--text);
+  background: var(--inset);
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.style-pick select:hover { border-color: var(--cyan); }
+.style-pick option { color: var(--text); background: var(--inset); }
+.login .style-pick { justify-self: end; margin-top: 2px; }
+
+/* 只有特定風格才用的元素 */
+#backdrop, .hudline { display: none; }
 
 /* ───────── 頁面 ───────── */
 .page { max-width: 1680px; margin: 0 auto; padding: 18px clamp(12px, 2.4vw, 28px) 28px; }
@@ -255,7 +293,13 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .plot:focus-vi
 @media (max-width: 640px) {
   .page-head h1 { font-size: 19px; }
   .clock-box { margin-left: 0; text-align: left; width: 100%; }
-  .brand .tag, .titlebar .smart-chip { display: none; }
+  .brand .tag, .titlebar .smart-chip, .titlebar .style-pick span { display: none; }
+}
+
+/* 手機標題列放不下程式名稱（狀態文字可能更長），只留圖示 */
+@media (max-width: 480px) {
+  .titlebar { gap: 10px; }
+  .brand .name, .brand .sep { display: none; }
 }
 
 /* ───────── 裝置卡：儀表＋數據列（依卡片寬度自動排版） ───────── */

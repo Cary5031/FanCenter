@@ -21,12 +21,15 @@
   const SEVERITY = { Critical: ['c-red', '■', '嚴重'], Warning: ['c-amber', '▲', '警告'], Info: ['c-cyan', '●', '訊息'] };
   const RANGE_TEXT = { 600: '10 分鐘', 1800: '30 分鐘', 21600: '6 小時', 86400: '24 小時' };
 
-  // 桌面程式的角色色（儀表、橫條），與桌面程式的 Ui 色票相同
+  // 角色色（儀表、橫條）：實際色值是 CSS 變數，由各風格決定（app.css 的預設值與桌面程式的 Ui 色票相同）
   const ROLE_COLOR = {
-    CpuTemperature: '#00ffc6', GpuCoreTemperature: '#00e5ff', GpuHotSpotTemperature: '#ff8a4c', GpuMemoryTemperature: '#9b7cff',
-    SystemTemperature: '#5ab4ff', MemoryModuleTemperature: '#f472d0', StorageTemperature: '#a3e635',
+    CpuTemperature: 'var(--r-cpu)', GpuCoreTemperature: 'var(--r-gpu-core)', GpuHotSpotTemperature: 'var(--r-gpu-hot)', GpuMemoryTemperature: 'var(--r-gpu-mem)',
+    SystemTemperature: 'var(--r-system)', MemoryModuleTemperature: 'var(--r-dimm)', StorageTemperature: 'var(--r-ssd)',
   };
-  const BAR = { power: '#ffb547', cpuLoad: '#00ffc6', core: '#00e5ff', memCtrl: '#9b7cff', duty: '#c9ddee', system: '#5ab4ff', memory: '#9b7cff', storage: '#a3e635', vram: '#f472d0', shared: '#5ab4ff' };
+  const BAR = {
+    power: 'var(--b-power)', cpuLoad: 'var(--b-cpu)', core: 'var(--b-core)', memCtrl: 'var(--b-memctrl)', duty: 'var(--b-duty)', system: 'var(--b-system)',
+    memory: 'var(--b-memory)', storage: 'var(--b-storage)', vram: 'var(--b-vram)', shared: 'var(--b-shared)',
+  };
   // 沒有智慧控溫條件時，用桌面程式各角色的預設臨界溫度畫紅色區段
   const DEFAULT_CRITICAL = {
     GpuHotSpotTemperature: 102, GpuMemoryTemperature: 106, GpuCoreTemperature: 90, CpuTemperature: 98,
@@ -505,7 +508,7 @@
       key: sensor.id,
       label,
       title,
-      accent: ROLE_COLOR[sensor.role] ?? '#00e5ff',
+      accent: ROLE_COLOR[sensor.role] ?? 'var(--cyan)',
       value: sensor.value,
       peak: sensor.max,
       target: c?.target ?? null,
@@ -1041,27 +1044,38 @@
   }
 
   function hostState() {
-    if (state.error) return ['c-red', '■', '連不上狀態網頁'];
+    if (state.error) return ['c-red', '■', '連不上狀態網頁', 'LOST'];
     const s = state.status;
-    if (!s) return ['c-mute', '●', '載入中'];
+    if (!s) return ['c-mute', '●', '載入中', 'SYNC'];
     const fc = s.fanCenter;
-    if (fc.state === 'unreachable') return ['c-red', '■', 'FanCenter 未回應'];
-    if (fc.state === 'waiting') return ['c-mute', '●', '等待資料'];
-    if (fc.state === 'starting') return ['c-mute', '●', 'FanCenter 啟動中'];
-    if (fc.state === 'stalled') return ['c-amber', '◆', '資料停止更新'];
+    if (fc.state === 'unreachable') return ['c-red', '■', 'FanCenter 未回應', 'LOST'];
+    if (fc.state === 'waiting') return ['c-mute', '●', '等待資料', 'SYNC'];
+    if (fc.state === 'starting') return ['c-mute', '●', 'FanCenter 啟動中', 'SYNC'];
+    if (fc.state === 'stalled') return ['c-amber', '◆', '資料停止更新', 'STALLED'];
     const alerts = s.report?.alerts ?? [];
     const critical = alerts.filter(a => a.severity === 'Critical').length;
     const warning = alerts.filter(a => a.severity === 'Warning').length;
-    if (critical) return ['c-red', '■', `嚴重警示 ${critical} 項`];
-    if (warning) return ['c-amber', '▲', `警示 ${warning} 項`];
-    return ['c-teal', '●', '連線正常'];
+    if (critical) return ['c-red', '■', `嚴重警示 ${critical} 項`, 'STABLE'];
+    if (warning) return ['c-amber', '▲', `警示 ${warning} 項`, 'STABLE'];
+    return ['c-teal', '●', '連線正常', 'STABLE'];
   }
 
   function renderTop() {
-    const [tone, icon, text] = hostState();
+    const [tone, icon, text, link] = hostState();
     const chip = $('#host-state');
     chip.className = `chip state ${tone}`;
     chip.innerHTML = `<span class="icon" aria-hidden="true">${icon}</span>${esc(text)}`;
+
+    // 英文小標籤的狀態列（夜城風格才顯示）：內容和上面的中文標籤相同來源，所以對螢幕閱讀器隱藏
+    const devices = state.status?.report?.devices ?? [];
+    const alertCount = state.status?.report?.alerts?.length ?? 0;
+    $('#hudline-link').className = link === 'STABLE' ? 'c-teal' : tone; // 有警示時連線仍然正常，警示的顏色只給 ALERT
+    $('#hudline-alert').className = tone;
+    $('#hudline-link').lastChild.textContent = `LINK: ${link}`;
+    $('#hudline-alert').hidden = alertCount === 0;
+    $('#hudline-alert').textContent = `ALERT:${String(alertCount).padStart(2, '0')}`;
+    $('#hudline-dev').textContent = `DEV:${String(devices.length).padStart(2, '0')}`;
+    $('#hudline-fan').textContent = `FAN:${String(devices.reduce((n, d) => n + d.fans.length, 0)).padStart(2, '0')}`;
 
     const s = state.status;
     const banner = $('#banner');
