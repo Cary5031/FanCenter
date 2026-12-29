@@ -65,6 +65,15 @@ public sealed class AppConfig
     /// <summary>允許經由 Ryzen SMU 調整 CPU 功耗上限（STAPM／Fast／Slow，需重新啟動）。關閉時只讀取。</summary>
     public bool EnableRyzenSmuControl { get; set; } = true;
 
+    /// <summary>顯示卡由獨立的外接電源供電（外接顯示卡埠）：由顯示卡的各供電輸入推算電源輸出（需重新啟動）。</summary>
+    public bool ExternalPsuEnabled { get; set; }
+
+    /// <summary>外接電源的額定瓦數；null 或 0＝未設定，不顯示負載百分比。</summary>
+    public int? ExternalPsuRatedWatts { get; set; }
+
+    /// <summary>外接電源也插在 UPS 上：可由 UPS 的總功率扣掉它，估算主機與其他設備的用電（需重新啟動）。</summary>
+    public bool ExternalPsuOnUps { get; set; }
+
     /// <summary>智慧控溫線上學習熱模型。</summary>
     public bool LearningEnabled { get; set; } = true;
 

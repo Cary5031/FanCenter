@@ -37,6 +37,9 @@ public enum DeviceKind
     Other,
     Battery,
     Network,
+
+    /// <summary>不斷電系統（USB 連接）。</summary>
+    Ups,
 }
 
 /// <summary>
@@ -79,6 +82,41 @@ public enum SensorRole
 
     /// <summary>共用 GPU 記憶體的上限（Windows D3D 統計；NVIDIA 顯示卡 LHM 沒有提供）。</summary>
     GpuSharedMemoryTotal,
+
+    /// <summary>UPS 負載（額定容量的百分比），是接在 UPS 上所有設備的總和。</summary>
+    UpsLoad,
+
+    /// <summary>UPS 輸出功率（W）。</summary>
+    UpsPower,
+
+    /// <summary>UPS 輸入電壓（市電）。</summary>
+    UpsInputVoltage,
+
+    UpsOutputVoltage,
+
+    UpsBatteryVoltage,
+
+    UpsCharge,
+
+    /// <summary>UPS 以目前負載估算、停電後可撐的時間（分鐘）。</summary>
+    UpsRuntime,
+
+    /// <summary>UPS 的供電來源：1＝市電，0＝電池。</summary>
+    UpsAcPresent,
+
+    /// <summary>電源供應器的輸出功率（W）。</summary>
+    PsuPower,
+
+    /// <summary>電源供應器的負載（額定瓦數的百分比）。</summary>
+    PsuLoad,
+
+    /// <summary>電源供應器的 12 V 電壓。</summary>
+    PsuVoltage,
+
+    PsuCurrent,
+
+    /// <summary>UPS 上除了外接電源以外的設備（主機、螢幕等）的估算用電（W）。</summary>
+    UpsOtherPower,
 }
 
 public static class SensorUnits
@@ -124,6 +162,19 @@ public static class SensorRoleNames
         SensorRole.GpuMemoryTotal => "顯示記憶體總量",
         SensorRole.GpuSharedMemoryUsed => "共用記憶體已用",
         SensorRole.GpuSharedMemoryTotal => "共用記憶體上限",
+        SensorRole.UpsLoad => "UPS 負載",
+        SensorRole.UpsPower => "UPS 輸出功率",
+        SensorRole.UpsInputVoltage => "UPS 輸入電壓",
+        SensorRole.UpsOutputVoltage => "UPS 輸出電壓",
+        SensorRole.UpsBatteryVoltage => "UPS 電池電壓",
+        SensorRole.UpsCharge => "UPS 電量",
+        SensorRole.UpsRuntime => "UPS 可撐時間",
+        SensorRole.UpsAcPresent => "UPS 供電來源",
+        SensorRole.PsuPower => "電源輸出功率",
+        SensorRole.PsuLoad => "電源負載",
+        SensorRole.PsuVoltage => "電源 12V 電壓",
+        SensorRole.PsuCurrent => "電源 12V 電流",
+        SensorRole.UpsOtherPower => "主機與其他設備用電（估算）",
         _ => "",
     };
 }

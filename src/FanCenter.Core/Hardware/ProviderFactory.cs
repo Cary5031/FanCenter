@@ -8,6 +8,7 @@ using FanCenter.Core.Hardware.Minisforum;
 using FanCenter.Core.Hardware.Msi;
 using FanCenter.Core.Hardware.Nvidia;
 using FanCenter.Core.Hardware.Simulation;
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Hardware.Windows;
 
 namespace FanCenter.Core.Hardware;
@@ -37,6 +38,8 @@ public static class ProviderFactory
             new EnergyMeterProvider(log),
             new CpuBoostPolicyProvider(log),
             new AcpiThermalZoneProvider(log),
+            new UpsProvider(log),
+            new ExternalPsuProvider(log, config),
         };
     }
 

@@ -93,8 +93,20 @@
                                    Text="經由 PawnIO 改寫 EC 的風扇轉速表（只寫已驗證的轉速位元組，門檻溫度簽章不符就不寫）。副風扇負責記憶體與 SSD；主風扇只會調高、不低於 BIOS 預設。交還或結束時寫回 BIOS 預設。關閉時只讀取溫度與轉速表。X1Pro-FanControl 執行中時一律只監看。" />
 
                         <CheckBox Content="允許調整 CPU 功耗上限（Ryzen SMU：STAPM／Fast／Slow）" IsChecked="{Binding EnableRyzenSmuControl}" />
-                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,0"
+                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,16"
                                    Text="只支援 Ryzen AI 300（Strix Point），使用與 UXTU、RyzenAdj 相同的三個 SMU 指令，範圍 15–75 W。功耗上限預設「不管理」，要在「功耗」頁自己啟用；交還或結束時還原成原本的三個值。請勿同時用 UXTU 調整。" />
+
+                        <CheckBox Content="顯示外接顯示卡的電源供應器" IsChecked="{Binding ExternalPsuEnabled}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="46,3,0,8"
+                                   Text="顯示卡裝在外接顯示卡埠、由獨立電源供電時使用。由顯示卡回報的各供電輸入推算電源的 12V 輸出與電壓，只讀取。需要能讀到各供電輸入的 NVIDIA 顯示卡。" />
+                        <StackPanel Margin="46,0,0,0" IsEnabled="{Binding ExternalPsuEnabled}">
+                            <DockPanel>
+                                <TextBlock Text="額定瓦數" Style="{StaticResource RowLabel}" />
+                                <TextBlock DockPanel.Dock="Right" Style="{StaticResource RowValue}" FontSize="14" Text="{Binding ExternalPsuRatedText}" />
+                                <Slider Minimum="0" Maximum="1600" Value="{Binding ExternalPsuRatedWatts}" TickFrequency="50" IsSnapToTickEnabled="True" Margin="0,0,12,0" />
+                            </DockPanel>
+                            <CheckBox Content="這顆電源也插在 UPS 上（可估算主機與其他設備的用電）" IsChecked="{Binding ExternalPsuOnUps}" Margin="0,10,0,0" />
+                        </StackPanel>
                     </StackPanel>
                 </c:HudPanel>
             </StackPanel>

@@ -18,6 +18,7 @@ public sealed class SimulatedProvider : IHardwareProvider
     private double _caseAmbient;
 
     private const double VramTotalMb = 24576;
+    private const double UpsRatedWatts = 1000;
 
     private Sensor _gCore = null!, _gHot = null!, _gMem = null!, _gPower = null!, _gLoad = null!, _gMemLoad = null!, _gReasons = null!;
     private Sensor _gVramUsed = null!, _gVramTotal = null!, _gSharedUsed = null!;
@@ -28,6 +29,8 @@ public sealed class SimulatedProvider : IHardwareProvider
     private SimFanChannel _gpuFan1 = null!, _gpuFan2 = null!, _cpuFan = null!, _case1 = null!, _case2 = null!;
     private SimPowerLimitChannel _gpuLimit = null!;
     private SimModeChannel _cpuMode = null!;
+    private Sensor _uLoad = null!, _uPower = null!, _uIn = null!, _uOut = null!, _uBattery = null!, _uCharge = null!, _uRuntime = null!, _uAc = null!;
+    private Sensor _pPower = null!, _pLoad = null!, _pVolts = null!, _pAmps = null!, _uOther = null!;
     private bool _opened;
 
     /// <param name="gpu">GPU 熱模型（測試用，例如散熱較差的外接顯卡盒）；null＝預設的 RTX 3090 參數。</param>
@@ -101,6 +104,26 @@ public sealed class SimulatedProvider : IHardwareProvider
         _cpuFan = AddFan(board, "cpu", "CPU 風扇", 20, false);
         _case1 = AddFan(board, "case1", "機殼風扇 1", 0, true);
         _case2 = AddFan(board, "case2", "機殼風扇 2", 0, true);
+
+        var ups = registry.GetOrAdd("ups:sim-ups#0", "模擬 UPS", DeviceKind.Ups);
+        ups.Detail = $"模擬硬體 · 額定 {UpsRatedWatts:0} W";
+        _uLoad = Add(ups, "load", "負載", SensorKind.Load, SensorRole.UpsLoad);
+        _uPower = Add(ups, "power", "輸出功率", SensorKind.Power, SensorRole.UpsPower);
+        _uIn = Add(ups, "input-voltage", "輸入電壓（市電）", SensorKind.Voltage, SensorRole.UpsInputVoltage);
+        _uOut = Add(ups, "output-voltage", "輸出電壓", SensorKind.Voltage, SensorRole.UpsOutputVoltage);
+        _uBattery = Add(ups, "battery-voltage", "電池電壓", SensorKind.Voltage, SensorRole.UpsBatteryVoltage);
+        _uCharge = Add(ups, "charge", "電池電量", SensorKind.Level, SensorRole.UpsCharge);
+        _uRuntime = Add(ups, "runtime", "預估可撐時間", SensorKind.Other, SensorRole.UpsRuntime, "分鐘");
+        _uAc = Add(ups, "ac-present", "供電來源（1＝市電，0＝電池）", SensorKind.Other, SensorRole.UpsAcPresent);
+
+        _uOther = Add(ups, "other-power", "主機與其他設備用電（估算）", SensorKind.Power, SensorRole.UpsOtherPower);
+
+        var psu = registry.GetOrAdd("psu:external-gpu", "外接電源", DeviceKind.Psu);
+        psu.Detail = "模擬硬體 · 額定 800 W";
+        _pPower = Add(psu, "power", "12V 輸出功率", SensorKind.Power, SensorRole.PsuPower);
+        _pLoad = Add(psu, "load", "負載（占額定）", SensorKind.Load, SensorRole.PsuLoad);
+        _pVolts = Add(psu, "voltage", "12V 電壓（各路最低）", SensorKind.Voltage, SensorRole.PsuVoltage);
+        _pAmps = Add(psu, "current", "12V 電流合計", SensorKind.Current, SensorRole.PsuCurrent);
 
         registry.MarkChanged();
         _opened = true;
@@ -212,6 +235,26 @@ public sealed class SimulatedProvider : IHardwareProvider
         PublishFan(_cpuFan, Cpu.EffectiveDuty * 100, Cpu.Rpm, nowUtc);
         PublishFan(_case1, _case1.Effective(40), _case1.Effective(40) * 14, nowUtc);
         PublishFan(_case2, _case2.Effective(40), _case2.Effective(40) * 14.5, nowUtc);
+
+        // UPS：不取亂數，閉迴路測試的雜訊順序才不會變
+        var watts = (Gpu.Power + Cpu.Power + 60) / 0.9;
+        _uLoad.SetValue(Math.Round(100 * watts / UpsRatedWatts), nowUtc);
+        _uPower.SetValue(Math.Round(watts), nowUtc);
+        _uIn.SetValue(114, nowUtc);
+        _uOut.SetValue(114, nowUtc);
+        _uBattery.SetValue(27.2, nowUtc);
+        _uCharge.SetValue(100, nowUtc);
+        _uRuntime.SetValue(Math.Round(6000 / watts), nowUtc);
+        _uAc.SetValue(1, nowUtc);
+
+        _uOther.SetValue(Math.Round((Cpu.Power + 60) / 0.9), nowUtc);
+
+        // 外接電源：電壓隨負載略降
+        var psuVolts = 12.35 - (0.0008 * Gpu.Power);
+        _pPower.SetValue(Math.Round(Gpu.Power, 1), nowUtc);
+        _pLoad.SetValue(Math.Round(Gpu.Power / 8, 1), nowUtc);
+        _pVolts.SetValue(Math.Round(psuVolts, 3), nowUtc);
+        _pAmps.SetValue(Math.Round(Gpu.Power / psuVolts, 2), nowUtc);
     }
 
     private static void PublishFan(SimFanChannel fan, double duty, double rpm, DateTime nowUtc)

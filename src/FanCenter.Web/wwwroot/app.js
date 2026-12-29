@@ -11,12 +11,15 @@
   const MODE = { Auto: '自動', Manual: '手動', Curve: '曲線', Smart: '智慧' };
   const PROFILE = { Quiet: '靜音', Balanced: '平衡', Performance: '效能' };
   const LIMIT_MODE = { Unmanaged: '不管理', Manual: '固定上限', Smart: '智慧調節' };
-  const KIND = { Cpu: '處理器', Gpu: '顯示晶片', Motherboard: '主機板', Laptop: '筆電', Memory: '記憶體', Storage: '儲存裝置', Cooler: '散熱器', Psu: '電源', Battery: '電池', Network: '網路', Other: '其他' };
+  const KIND = { Cpu: '處理器', Gpu: '顯示晶片', Motherboard: '主機板', Laptop: '筆電', Memory: '記憶體', Storage: '儲存裝置', Cooler: '散熱器', Psu: '電源', Battery: '電池', Ups: '不斷電系統', Network: '網路', Other: '其他' };
   const ROLE = {
     CpuTemperature: 'CPU 溫度', CpuPower: 'CPU 功耗', CpuLoad: 'CPU 負載', GpuCoreTemperature: 'GPU 核心', GpuHotSpotTemperature: 'GPU 熱點',
     GpuMemoryTemperature: '顯示記憶體', GpuPower: 'GPU 功耗', GpuLoad: 'GPU 負載', GpuMemoryControllerLoad: '記憶體控制器', GpuThrottleReasons: '降頻原因',
     SystemTemperature: '系統溫度', StorageTemperature: '儲存裝置', GpuPowerState: '電源狀態', MemoryModuleTemperature: '記憶體模組',
     GpuMemoryUsed: '顯示記憶體已用', GpuMemoryTotal: '顯示記憶體總量', GpuSharedMemoryUsed: '共用記憶體已用', GpuSharedMemoryTotal: '共用記憶體上限',
+    UpsLoad: 'UPS 負載', UpsPower: 'UPS 輸出功率', UpsInputVoltage: 'UPS 輸入電壓', UpsOutputVoltage: 'UPS 輸出電壓', UpsBatteryVoltage: 'UPS 電池電壓',
+    UpsCharge: 'UPS 電量', UpsRuntime: 'UPS 可撐時間', UpsAcPresent: 'UPS 供電來源',
+    PsuPower: '電源輸出功率', PsuLoad: '電源負載', PsuVoltage: '電源 12V 電壓', PsuCurrent: '電源 12V 電流', UpsOtherPower: '主機與其他設備用電（估算）',
   };
   const SEVERITY = { Critical: ['c-red', '■', '嚴重'], Warning: ['c-amber', '▲', '警告'], Info: ['c-cyan', '●', '訊息'] };
   const RANGE_TEXT = { 600: '10 分鐘', 1800: '30 分鐘', 21600: '6 小時', 86400: '24 小時' };
@@ -62,7 +65,7 @@
   };
 
   // 畫面元件的快取：key 改變（硬體增減）才重建
-  const ui = { gpu: { key: null }, cpu: { key: null }, mem: { key: null }, fanKey: null, fanTiles: [], spinners: [], powerKey: null, power: [] };
+  const ui = { gpu: { key: null }, cpu: { key: null }, mem: { key: null }, ups: { key: null }, fanKey: null, fanTiles: [], spinners: [], powerKey: null, power: [] };
   let uid = 0;
 
   class AuthError extends Error {}
@@ -81,7 +84,7 @@
     if (unit === 'V') return 3;
     if (unit === 'A') return 2;
     if (unit === '°C') return 1;
-    if (unit === 'MHz' || unit === 'RPM' || unit === '次' || unit === '小時') return 0;
+    if (unit === 'MHz' || unit === 'RPM' || unit === '次' || unit === '小時' || unit === '分鐘') return 0;
     if (unit === '%') return a >= 100 ? 0 : 1;
     return a >= 100 ? 0 : a >= 10 ? 1 : 2;
   }
@@ -775,6 +778,61 @@
     return { id: 'mem', title: '記憶體・儲存', code: 'RAM·SSD', accent: 't-violet', layout: gauges.length >= 4 ? 'stacked' : 'split', caption, chips, gauges, metrics };
   }
 
+  // UPS：負載（附瓦數）與輸入、輸出、電池電壓
+  function upsCard(report) {
+    const d = report.devices.find(x => x.kind === 'Ups');
+    if (!d) return null;
+    const by = role => d.sensors.find(s => s.role === role);
+    const metrics = [];
+    const load = by('UpsLoad');
+    const watts = by('UpsPower')?.value;
+    if (load) metrics.push({ key: 'load', label: '負載', value: load.value, unit: '%', detail: finite(watts) ? `${Math.round(watts)} W` : null, ratio: load.value / 100, color: BAR.power, title: '接在 UPS 供電插座上所有設備的總和，由 UPS 自己量測' });
+    const other = by('UpsOtherPower');
+    if (other) metrics.push({ key: 'other', label: '主機與其他（估）', unit: 'W', text: finite(other.value) ? fixed(other.value, 0) : '—', bar: false, color: BAR.power, title: '由 UPS 總功率扣掉外接電源估算（電源效率以 90% 計，取 30 秒平均），包含主機、螢幕等所有插在 UPS 上的其他設備' });
+    const charge = by('UpsCharge')?.value;
+    for (const [role, label, d1] of [['UpsInputVoltage', '輸入電壓', 0], ['UpsOutputVoltage', '輸出電壓', 0], ['UpsBatteryVoltage', '電池電壓', 1]]) {
+      const s = by(role);
+      if (s) metrics.push({ key: role, label, unit: 'V', text: finite(s.value) ? fixed(s.value, d1) : '—', detail: role === 'UpsBatteryVoltage' && finite(charge) ? `${Math.round(charge)}%` : null, bar: false, color: BAR.core });
+    }
+
+    const chips = [];
+    const ac = by('UpsAcPresent')?.value;
+    const minutes = by('UpsRuntime')?.value;
+    const left = finite(minutes) ? `約 ${Math.round(minutes)} 分鐘` : null;
+    if (finite(ac)) {
+      chips.push(ac >= 0.5
+        ? { text: '市電供電', tone: 'c-teal', title: left ? `以目前負載估計，停電後可撐${left}` : null }
+        : { text: left ? `電池供電中 · 剩${left}` : '電池供電中', tone: 'c-red', icon: '■', title: '市電中斷，UPS 正在用電池供電' });
+    }
+
+    return { id: 'ups', title: d.name, code: 'UPS', accent: 't-amber', layout: 'stacked', caption: d.detail, chips, gauges: [], metrics };
+  }
+
+  // 外接顯示卡的電源供應器：由顯示卡各供電輸入推算
+  function psuCard(report) {
+    const d = report.devices.find(x => x.sensors.some(s => s.role === 'PsuPower'));
+    if (!d) return null;
+    const by = role => d.sensors.find(s => s.role === role);
+    const tip = '電源沒有資料線接到電腦，這是由顯示卡各供電輸入加總的 12V 輸出，不含電源本身的轉換損耗';
+    const watts = by('PsuPower').value;
+    const load = by('PsuLoad');
+    const volts = by('PsuVoltage');
+    const amps = by('PsuCurrent');
+    const metrics = [load
+      ? { key: 'load', label: '負載', value: load.value, unit: '%', detail: finite(watts) ? `${Math.round(watts)} W` : null, ratio: load.value / 100, color: BAR.power, title: tip }
+      : { key: 'power', label: '輸出功率', unit: 'W', text: finite(watts) ? fixed(watts, 0) : '—', bar: false, color: BAR.power, title: tip }];
+    if (volts) metrics.push({ key: 'volts', label: '12V 電壓', unit: 'V', text: finite(volts.value) ? fixed(volts.value, 2) : '—', detail: finite(volts.min) ? `最低 ${fixed(volts.min, 2)}` : null, bar: false, color: BAR.core, title: '各路供電輸入中最低的電壓，在顯示卡端量到，已包含線材的壓降。ATX 規格是 11.4–12.6 V' });
+    if (amps) metrics.push({ key: 'amps', label: '12V 電流', unit: 'A', text: finite(amps.value) ? fixed(amps.value, 1) : '—', bar: false, color: BAR.core });
+
+    // 門檻與 ExternalPsuProvider 相同
+    const v = volts?.value;
+    const chips = !finite(v) ? []
+      : v < 11.4 ? [{ text: '電壓低於規格', tone: 'c-red', icon: '■' }]
+      : v < 11.6 ? [{ text: '電壓偏低', tone: 'c-amber', icon: '▲' }]
+      : [{ text: '電壓正常', tone: 'c-teal' }];
+    return { id: 'psu', title: d.name, code: 'PSU', accent: 't-amber', layout: 'stacked', caption: d.detail, chips, gauges: [], metrics };
+  }
+
   function cardHtml(c) {
     const parts = [];
     if (c.gauges.length) parts.push('<div class="gauges"></div>');
@@ -1019,6 +1077,7 @@
     renderCards($('#gpu-host'), report ? gpuCards(report, ctx) : [], ui.gpu);
     renderCards($('#cpu-host'), report ? [cpuCard(report, ctx)].filter(Boolean) : [], ui.cpu);
     renderCards($('#mem-host'), report ? [memoryCard(report, ctx)].filter(Boolean) : [], ui.mem);
+    renderCards($('#ups-host'), report ? [upsCard(report), psuCard(report)].filter(Boolean) : [], ui.ups);
     renderFans(ctx);
     const hasCpu = $('#cpu-host').childElementCount > 0;
     const hasFans = !$('#fan-panel').hidden;

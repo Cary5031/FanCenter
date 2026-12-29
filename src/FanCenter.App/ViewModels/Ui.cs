@@ -143,7 +143,7 @@ public static class Ui
     }
 
     /// <summary>
-    /// 裝置的顯示順序（總覽、感測器頁一致）：GPU → CPU → 筆電 → 主機板 → 散熱器 → 記憶體 → 儲存 → 電池 → 網路；
+    /// 裝置的顯示順序（總覽、感測器頁一致）：GPU → CPU → 筆電 → 主機板 → 散熱器 → 記憶體 → 儲存 → UPS → 電池 → 網路；
     /// 同類中 FanCenter 能實際控制的（風扇、功耗上限）在前，其次是有記憶體溫度的卡（記憶體類則是有溫度感測器的模組），其餘維持偵測順序。
     /// </summary>
     public static IEnumerable<DeviceInfo> DisplayOrder(IEnumerable<DeviceInfo> devices) => devices
@@ -156,9 +156,10 @@ public static class Ui
             DeviceKind.Cooler => 4,
             DeviceKind.Memory => 5,
             DeviceKind.Storage => 6,
-            DeviceKind.Battery => 7,
-            DeviceKind.Network => 8,
-            _ => 9,
+            DeviceKind.Ups => 7,
+            DeviceKind.Battery => 8,
+            DeviceKind.Network => 9,
+            _ => 10,
         })
         .ThenByDescending(d => d.Fans.Any(f => f.CanControl))
         .ThenByDescending(d => d.PowerLimits.Any(p => p.CanControl))
@@ -175,6 +176,7 @@ public static class Ui
         DeviceKind.Cooler => "AIO",
         DeviceKind.Psu => "PSU",
         DeviceKind.Battery => "BAT",
+        DeviceKind.Ups => "UPS",
         DeviceKind.Network => "NET",
         _ => "DEV",
     };
@@ -190,6 +192,7 @@ public static class Ui
         DeviceKind.Cooler => "散熱器",
         DeviceKind.Psu => "電源供應器",
         DeviceKind.Battery => "電池",
+        DeviceKind.Ups => "不斷電系統",
         DeviceKind.Network => "網路",
         _ => "其他",
     };

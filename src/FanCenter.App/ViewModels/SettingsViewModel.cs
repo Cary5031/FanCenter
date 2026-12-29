@@ -45,6 +45,16 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
     private bool _enableRyzenSmuControl = true;
 
     [ObservableProperty]
+    private bool _externalPsuEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExternalPsuRatedText))]
+    private double _externalPsuRatedWatts;
+
+    [ObservableProperty]
+    private bool _externalPsuOnUps;
+
+    [ObservableProperty]
     private bool _minimizeToTray = true;
 
     [ObservableProperty]
@@ -177,6 +187,24 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
         }
 
         Edit(c => c.EnableRyzenSmuControl = value);
+    }
+
+    public string ExternalPsuRatedText => ExternalPsuRatedWatts > 0 ? $"{ExternalPsuRatedWatts:0} W" : "未設定";
+
+    partial void OnExternalPsuEnabledChanged(bool value) => EditExternalPsu(c => c.ExternalPsuEnabled = value);
+
+    partial void OnExternalPsuRatedWattsChanged(double value) => EditExternalPsu(c => c.ExternalPsuRatedWatts = value > 0 ? (int)Math.Round(value) : null);
+
+    partial void OnExternalPsuOnUpsChanged(bool value) => EditExternalPsu(c => c.ExternalPsuOnUps = value);
+
+    private void EditExternalPsu(Action<AppConfig> change)
+    {
+        if (!_loading)
+        {
+            RestartNeeded = true;
+        }
+
+        Edit(change);
     }
 
     partial void OnMinimizeToTrayChanged(bool value) => Edit(c => c.MinimizeToTray = value);
@@ -339,6 +367,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IPage
             EnableMsiEcControl = config.EnableMsiEcControl;
             EnableMinisforumEcControl = config.EnableMinisforumEcControl;
             EnableRyzenSmuControl = config.EnableRyzenSmuControl;
+            ExternalPsuEnabled = config.ExternalPsuEnabled;
+            ExternalPsuRatedWatts = config.ExternalPsuRatedWatts ?? 0;
+            ExternalPsuOnUps = config.ExternalPsuOnUps;
             MinimizeToTray = config.MinimizeToTray;
             StartMinimized = config.StartMinimized;
             StatusApiEnabled = config.StatusApiEnabled;

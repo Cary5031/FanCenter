@@ -230,8 +230,8 @@ public sealed partial class SensorRowViewModel : ObservableObject
 
     public string Name => _info.Name;
 
-    /// <summary>狀態類感測器（降頻原因位元、電源狀態）：沒有單位，最小／最大值也沒有意義。</summary>
-    private bool IsCategorical => _info.Role is SensorRole.GpuThrottleReasons or SensorRole.GpuPowerState;
+    /// <summary>狀態類感測器（降頻原因位元、電源狀態、UPS 供電來源）：沒有單位，最小／最大值也沒有意義。</summary>
+    private bool IsCategorical => _info.Role is SensorRole.GpuThrottleReasons or SensorRole.GpuPowerState or SensorRole.UpsAcPresent;
 
     public string Unit => IsCategorical ? string.Empty : _info.Unit;
 
@@ -282,6 +282,11 @@ public sealed partial class SensorRowViewModel : ObservableObject
         if (_info.Role == SensorRole.GpuPowerState)
         {
             return Ui.PowerStateText(v);
+        }
+
+        if (_info.Role == SensorRole.UpsAcPresent)
+        {
+            return v >= 0.5 ? "市電" : "電池";
         }
 
         var format = _info.Kind switch

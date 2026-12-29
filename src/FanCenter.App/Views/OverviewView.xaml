@@ -93,6 +93,31 @@
                 </Grid>
             </c:HudPanel>
         </DataTemplate>
+
+        <!-- 只有一列數據的卡片（UPS、外接電源） -->
+        <DataTemplate x:Key="StripCardTemplate">
+            <c:HudPanel Header="{Binding Name}" Code="{Binding Code}" Accent="{StaticResource AmberBrush}" Margin="0,0,0,16">
+                <c:HudPanel.HeaderRight>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                        <c:Chip Content="{Binding StatusText}" Tone="{Binding StatusTone}" ToolTip="{Binding StatusTip}"
+                                Visibility="{Binding StatusText, Converter={StaticResource Visible}}" />
+                    </StackPanel>
+                </c:HudPanel.HeaderRight>
+                <ItemsControl ItemsSource="{Binding Metrics}" Focusable="False" Margin="0,0,-24,-6">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Rows="1" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MetricRow}" Focusable="False" Margin="0,0,24,0" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </c:HudPanel>
+        </DataTemplate>
     </UserControl.Resources>
 
     <Grid>
@@ -109,6 +134,7 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
 
@@ -118,6 +144,14 @@
                 <!-- 記憶體・儲存（記憶體模組 SPD 溫度、SSD 溫度、負責吹它們的風扇） -->
                 <ContentControl Grid.Row="2" Content="{Binding MemoryCard}" ContentTemplate="{StaticResource DeviceCardTemplate}" Focusable="False"
                                 Visibility="{Binding MemoryCard, Converter={StaticResource Visible}}" />
+
+                <!-- UPS、外接電源：各只有一列數據，不佔太多高度 -->
+                <StackPanel Grid.Row="3">
+                    <ContentControl Content="{Binding UpsCard}" ContentTemplate="{StaticResource StripCardTemplate}" Focusable="False"
+                                    Visibility="{Binding UpsCard, Converter={StaticResource Visible}}" />
+                    <ContentControl Content="{Binding PsuCard}" ContentTemplate="{StaticResource StripCardTemplate}" Focusable="False"
+                                    Visibility="{Binding PsuCard, Converter={StaticResource Visible}}" />
+                </StackPanel>
 
                 <!-- CPU ＋ 風扇 -->
                 <Grid Grid.Row="1" Margin="0,0,0,16">
@@ -204,7 +238,7 @@
                 </Grid>
 
                 <!-- 溫度趨勢：填滿剩餘高度 -->
-                <c:HudPanel Grid.Row="3" Header="溫度趨勢" Code="TELEMETRY · GPU / CPU / RAM">
+                <c:HudPanel Grid.Row="4" Header="溫度趨勢" Code="TELEMETRY · GPU / CPU / RAM">
                     <c:HudPanel.HeaderRight>
                         <StackPanel Orientation="Horizontal">
                             <RadioButton Style="{StaticResource Segment}" Content="2 分" Padding="10,3" GroupName="ChartWindow"

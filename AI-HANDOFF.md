@@ -2,7 +2,7 @@
 
 給接手這個專案的 AI 代理與開發者。開始任何工作前，先讀完〈1. 必守規則〉。
 
-- 最後更新：2026-12-23，對應 v1.9.1（`80f062f`，溫度控制總檢查）
+- 最後更新：2026-12-29，對應 v1.9.1（`80f062f`，溫度控制總檢查）加上 `ups-monitor` 分支的 UPS 監測與外接電源推算
 - 使用者使用繁體中文（台灣），回覆與文件都用繁體中文
 - 指令用法、介面、資料位置、專案結構寫在 README，這裡不重複；這份文件記錄 README 沒有的東西：規則、決策、修改脈絡、硬體知識、實機驗證、部署現況與踩過的坑
 
@@ -299,6 +299,25 @@
 - **CSS 優先順序**：`:is()` 的優先順序取括號裡最高的那個。夜城的切角元件把變數預設值寫在 `:where()`，各元件才蓋得過；原本全寫在 `:is()`，登入按鈕變成深底深字看不見。
 - **切角（`clip-path`）會裁掉外側的陰影與焦點外框**，所以夜城的光暈畫在內緣，焦點外框用負的 `outline-offset`。
 
+### UPS 監測（`ups-monitor` 分支，2026-12-29，已部署到開發機，尚未發布）的內容與脈絡
+
+- 使用者要求：把 UPS 的電壓與負載整合進 FanCenter。只讀取，沒有控制，也沒有停電警示（使用者還沒要求）。
+- 為什麼不用 Windows 的電池介面：`Win32_Battery` 與 LHM 只有電量、電池電壓，沒有負載與輸入／輸出電壓。
+- `Hardware/Ups/HidUps`：依 HID 電源裝置規格（用途頁 0x84／0x85）找 UPS，不綁廠牌。只呼叫 `HidD_GetFeature`，開啟時存取權限是 0，不要加上任何寫入（UPS 有關機、自我測試的指令，寫錯會斷電）。
+- `Hardware/Ups/UpsProvider`：USB 讀取在自己的背景執行緒，每 2 秒一次，因為 UPS 沒回應時一次查詢可能卡住數秒，不能拖住風扇控制。`Update` 只發佈最近的值，超過 8 秒沒有新值就顯示無資料；中斷後自動重新開啟同一個路徑。
+- 單位：HID 的電壓與功率 1 V、1 W 都是 10^7（CGS），換算在 `HidUps.Scale`。
+- 新增 `DeviceKind.Ups` 與 `SensorRole.Ups*`；這些角色不參與控溫。總覽與狀態網頁各多一張 UPS 卡，模擬模式也有。
+- v1.9.1 以前的狀態網頁服務不會顯示 UPS 卡，FanCenter 與網頁服務都要更新。
+- 測試：`UpsTests`。
+
+### 外接電源與主機用電估算（同一個分支，2026-12-29，已部署到開發機，尚未發布）
+
+- 使用者要求：監控外接顯示卡埠的電源（AOOSTAR AG03，內建 800 W，經 OCuLink 連接，也插在 UPS 上），能偵測的話也加入主機電源。
+- AG03 的電源沒有出現任何 USB 或其他資料介面；AI X1 Pro 的內建電源也沒有任何讀數（EC、ACPI、LHM 都沒有輸入電壓或功率）。所以兩者都是推算，介面上要標示。
+- `Hardware/ExternalPsuProvider` 只讀登錄表：加總顯示卡 `nvapi/input-*` 的功耗與電流，要排在 NVML 與 UPS 之後。預設關閉，設定鍵是 `ExternalPsuEnabled`、`ExternalPsuRatedWatts`、`ExternalPsuOnUps`（需重新啟動）。開發機已設為 true、800、true。
+- 主機與其他設備 = UPS 平均 − 外接電源平均 ÷ 0.9。閒置時實測約 50–70 W（CPU 封裝 13–26 W）。不顯示占主機電源額定的百分比，因為裡面包含螢幕等設備。
+- 測試：`ExternalPsuTests`。
+
 ---
 
 ## 4. Minisforum AI X1 Pro 硬體知識
@@ -400,6 +419,9 @@
 | 2026-12-23 | 開發機的 FanCenter 也更新成 v1.9.0（使用者要求；程式和 v1.8.0 相同，只有版本號不同） | 安裝的檔案與 GitHub 附件的 SHA-256 相同。`--exit` 1 秒內結束：兩張轉速表寫回 BIOS 預設、兩個 GPU 風扇交還驅動（v1.8.0 這次跑了約 31 小時，EC 重試 2302 次）。排程啟動後 8 秒內 4 個風扇都取得控制，沒有警告；`config.json` 與 `models.json` 沒有改變，經公開網址讀到 13 個裝置、沒有警示。重新啟動後 20 秒內，CPU 的模型修正升到上限附近（+24–25°C，可信度顯示 0%），見〈8.〉 |
 | 2026-12-23 | 開發機的 FanCenter 更新成 v1.9.1（先裝同一個檔案、實機確認後才公開發布） | Debug 與 Release 建置 0 警告、393 個測試通過。安裝的檔案與 GitHub 附件的 SHA-256 相同，ProductVersion `1.9.1+80f062f`，內含 .NET 9.0.23。`--exit` 1 秒內結束，排程啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變。觀察 200 秒（中間跑測試當 CPU 負載，最高 88°C）：8 個溫度都沒有漏讀，沒有警示與警告。CPU 的模型修正一開始仍到 +25°C，因為舊的 `models.json` 沒有先驗的誤差紀錄；收到第一筆準穩態樣本後立刻降到 +5.8°C（先驗誤差約 20°C、學到的模型約 5°C），之後紀錄在檔案裡。用更新後的模型重播最近 30 分鐘的實機資料：修正頂到上限的時間 1600 → 0 秒 |
 | 2026-12-23 | 開發機的狀態網頁服務也更新成 v1.9.1（使用者要求；功能和 v1.9.0 相同） | 用 GitHub 下載回來的 zip 以 Windows PowerShell 5.1 更新，中斷約 2 秒。存取金鑰、`settings.json`、私鑰、歷史（48 個序列）都保留，`kid` 相同，事件記錄沒有警告。經公開網址：兩邊都是 `1.9.1+80f062f`、13 個裝置、4 個風扇由軟體控制，4 個腳本與樣式和發布檔相同，沒有金鑰或金鑰錯誤 401、http 308 |
+| 2026-12-29 | 開發機：UPS 監測（`ups-monitor` 分支，只單獨執行 `UpsProvider`，沒有停掉常駐的 FanCenter） | Debug 與 Release 建置 0 警告、414 個測試通過。CyberPower CP1500PFCLCDa：開啟 61 ms；負載 33–46%、338–463 W、輸入與輸出 115 V、電池 27.2 V，負載和瓦數（額定 1000 W）一致。沒有用外接電表核對。桌面總覽（模擬模式）與狀態網頁（1440／390 寬，含模擬的電池供電狀態）截圖正常。沒有實測拔掉 USB 與真的停電 |
+| 2026-12-29 | 開發機：外接電源與主機用電估算（同一分支，用常駐 v1.9.1 狀態 API 的供電輸入讀數餵給新的 `ExternalPsuProvider`，沒有停掉常駐版） | Debug 與 Release 建置 0 警告、423 個測試通過。閒置：電源輸出約 8 W、12.35 V，主機與其他 57–71 W。3090 高負載（40 秒矩陣運算，同時使用者的 LLM 也在運算）：326–369 W、12.06–12.13 V、占 800 W 的 41–46%，UPS 422–463 W，主機與其他 61–71 W，和閒置時一致，所以 90% 效率的假設可用。熱點最高 79.4 °C，沒有警示。設定頁、總覽（模擬模式）與狀態網頁截圖正常；電壓偏低的警示只有單元測試 |
+| 2026-12-29 | 開發機的 FanCenter 與狀態網頁服務都更新成 `ups-monitor` 的本機建置 `1.10.0-dev` | `--exit` 約 1 秒結束，啟動後 13 秒內 4 個風扇都取得控制，`config.json` 只多了三個外接電源設定。狀態 API 沒有警示；UPS 65 W、輸入與輸出 116 V，外接電源約 8 W、12.38 V，主機與其他約 48 W。網頁服務保留金鑰，3 個網頁檔案和原始碼相同，本機與公開網址的 healthz 都是 200、首頁有新的卡片區 |
 
 ---
 
@@ -407,7 +429,9 @@
 
 - **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
 - **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - 2026-12-23 23:33 起是 v1.9.1 的 Release 檔案：`1.9.1+80f062f`，SHA-256 `f51ee65888edecc0c93318d68cffe3ae54b18f318796b7bca4a2e5b94e98c979`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.9.1\` 有同樣的兩個附件。
+  - 2026-12-29 起是 `ups-monitor` 分支的本機建置（未發布）：`1.10.0-dev+3656839…`（建置時還沒提交，所以 commit 顯示的是分支起點），SHA-256 `e25bd44a92ccbd97e9c139ae6d57902ca1a116d21b8af8c4279ae2bd7a2c4ad8`，內含 .NET 9.0.23，檔案在 `publish\ups-1.10.0-dev\`。
+  - **還原成 v1.9.1**：用 `publish\ups-1.10.0-dev\rollback\`（v1.9.1 執行檔與更新前的 `config.json`）或 `publish\release-1.9.1\`，照下面的更新步驟 5、6 換回去；網頁服務用 `publish\release-1.9.1\` 的 zip 再安裝一次。
+  - 2026-12-23 23:33 到 2026-12-29 是 v1.9.1 的 Release 檔案：`1.9.1+80f062f`，SHA-256 `f51ee65888edecc0c93318d68cffe3ae54b18f318796b7bca4a2e5b94e98c979`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.9.1\` 有同樣的兩個附件。
   - **還原成 v1.9.0**：用 `gh release download v1.9.0` 或工作目錄 `publish\release-1.9.0\` 裡的檔案，照下面的更新步驟 5、6 換回去。`models.json` 不必動，v1.9.0 讀得懂新的檔案。
   - 2026-12-23 19:00 到 23:32 是 v1.9.0 的 Release 檔案：`1.9.0+7ace078`，SHA-256 `e3a41a3893728aa2e130236917ac6ba8b4b07c0b94b5384b6cdb1c56d20abc85`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.9.0\` 有同樣的兩個附件。
   - **還原成 v1.8.0**：用 `gh release download v1.8.0` 或工作目錄 `publish\release-1.8.0\` 裡的檔案，照下面的更新步驟 5、6 換回去。FanCenter 本身兩版功能相同。
@@ -421,7 +445,8 @@
   - **還原成 v1.6.0**：用 `gh release download v1.6.0` 或工作目錄 `publish\release-1.6.0\` 裡的檔案（`publish\` 不進 git），照下面的更新步驟 5、6 換回去。v1.6.0 的狀態 API 沒有 `correction` 欄位，網頁會直接不顯示修正。
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，v1.9.1（`1.9.1+80f062f`，2026-12-23 23:42 從 Release 的 `FanCenter.Web-1.9.1.zip` 更新，功能和 v1.9.0 相同；要還原就用 `publish\release-1.9.0\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **外接電源設定**：2026-12-29 依使用者要求，在 `config.json` 加上 `"ExternalPsuEnabled": true`、`"ExternalPsuRatedWatts": 800`、`"ExternalPsuOnUps": true`，其他設定沒動。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，2026-12-29 起是 `1.10.0-dev`（從 `publish\ups-1.10.0-dev\web\` 更新，多了 UPS 與外接電源卡；要還原就用 `publish\release-1.9.1\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：

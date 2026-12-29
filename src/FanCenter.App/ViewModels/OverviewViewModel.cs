@@ -7,6 +7,7 @@ using FanCenter.App.Infrastructure;
 using FanCenter.Core.Config;
 using FanCenter.Core.Control;
 using FanCenter.Core.Engine;
+using FanCenter.Core.Hardware;
 using FanCenter.Core.Hardware.Nvidia;
 using FanCenter.Core.Model;
 
@@ -35,6 +36,14 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
     /// <summary>記憶體模組（SPD）與 SSD 溫度；沒有這類感測器時為 null。</summary>
     [ObservableProperty]
     private DeviceCardViewModel? _memoryCard;
+
+    /// <summary>UPS 的負載與電壓；沒有 UPS 時為 null。</summary>
+    [ObservableProperty]
+    private DeviceCardViewModel? _upsCard;
+
+    /// <summary>外接顯示卡的電源供應器；沒有開啟時為 null。</summary>
+    [ObservableProperty]
+    private DeviceCardViewModel? _psuCard;
 
     [ObservableProperty]
     private bool _hasGpu;
@@ -181,6 +190,8 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         _chartGpuId = gpus.FirstOrDefault()?.Id;
         CpuCard = BuildCpuCard(layout);
         MemoryCard = BuildMemoryCard(layout);
+        UpsCard = BuildUpsCard(layout);
+        PsuCard = BuildPsuCard(layout);
 
         FanTiles.Clear();
         foreach (var fan in layout.Fans)
@@ -574,6 +585,114 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         return card;
     }
 
+    /// <summary>UPS 卡：負載（附瓦數）與輸入、輸出、電池電壓，一列排開；標題列顯示市電或電池供電。</summary>
+    private static DeviceCardViewModel? BuildUpsCard(HardwareLayout layout)
+    {
+        if (layout.Devices.FirstOrDefault(d => d.Kind == DeviceKind.Ups) is not { } ups)
+        {
+            return null;
+        }
+
+        var card = new DeviceCardViewModel(ups.Id, ups.Name, "UPS", ups.Detail ?? string.Empty);
+        var power = ups.Role(SensorRole.UpsPower);
+        var charge = ups.Role(SensorRole.UpsCharge);
+        var runtime = ups.Role(SensorRole.UpsRuntime);
+        var ac = ups.Role(SensorRole.UpsAcPresent);
+        if (ups.Role(SensorRole.UpsLoad) is { } load)
+        {
+            card.Metrics.Add(new MetricViewModel("負載", "%", Ui.PowerColor, s =>
+            {
+                var v = s.Value(load.Id);
+                return new MetricValue(Ui.Num(v), s.Value(power?.Id) is double w ? $"{w:0} W" : string.Empty, v);
+            }) { Tip = "接在 UPS 供電插座上所有設備的總和，由 UPS 自己量測。" });
+        }
+
+        if (ups.Role(SensorRole.UpsOtherPower) is { } other)
+        {
+            card.Metrics.Add(new MetricViewModel("主機與其他（估）", "W", Ui.PowerColor, s => new MetricValue(Ui.Num(s.Value(other.Id))), showBar: false)
+            {
+                Tip = "由 UPS 總功率扣掉外接電源估算（電源效率以 90% 計，取 30 秒平均），包含主機、螢幕等所有插在 UPS 上的其他設備。",
+            });
+        }
+
+        void AddVoltage(SensorRole role, string label, string format, SensorInfo? percent = null)
+        {
+            if (ups.Role(role) is { } sensor)
+            {
+                card.Metrics.Add(new MetricViewModel(label, "V", Ui.CoreColor,
+                    s => new MetricValue(Ui.Num(s.Value(sensor.Id), format), s.Value(percent?.Id) is double p ? $"{p:0}%" : string.Empty), showBar: false));
+            }
+        }
+
+        AddVoltage(SensorRole.UpsInputVoltage, "輸入電壓", "0");
+        AddVoltage(SensorRole.UpsOutputVoltage, "輸出電壓", "0");
+        AddVoltage(SensorRole.UpsBatteryVoltage, "電池電壓", "0.0", charge);
+
+        card.StatusReader = s =>
+        {
+            var left = s.Value(runtime?.Id) is double m ? $"約 {m:0} 分鐘" : null;
+            return s.Value(ac?.Id) switch
+            {
+                null => new CardStatus(string.Empty, Tone.Mute, string.Empty, Tone.Mute),
+                >= 0.5 => new CardStatus("市電供電", Tone.Teal, string.Empty, Tone.Mute, left is null ? null : $"以目前負載估計，停電後可撐{left}"),
+                _ => new CardStatus(left is null ? "電池供電中" : $"電池供電中 · 剩{left}", Tone.Red, string.Empty, Tone.Mute, "市電中斷，UPS 正在用電池供電"),
+            };
+        };
+        return card;
+    }
+
+    /// <summary>外接電源卡：由顯示卡各供電輸入推算的輸出功率、12V 電壓（附啟動以來最低）與電流。</summary>
+    private static DeviceCardViewModel? BuildPsuCard(HardwareLayout layout)
+    {
+        if (layout.Devices.FirstOrDefault(d => d.Role(SensorRole.PsuPower) is not null) is not { } psu)
+        {
+            return null;
+        }
+
+        const string tip = "電源沒有資料線接到電腦，這是由顯示卡各供電輸入加總的 12V 輸出，不含電源本身的轉換損耗。";
+        var card = new DeviceCardViewModel(psu.Id, psu.Name, "PSU", psu.Detail ?? string.Empty);
+        var power = psu.Role(SensorRole.PsuPower)!;
+        if (psu.Role(SensorRole.PsuLoad) is { } load)
+        {
+            card.Metrics.Add(new MetricViewModel("負載", "%", Ui.PowerColor, s =>
+            {
+                var v = s.Value(load.Id);
+                return new MetricValue(Ui.Num(v), s.Value(power.Id) is double w ? $"{w:0} W" : string.Empty, v);
+            }) { Tip = tip });
+        }
+        else
+        {
+            card.Metrics.Add(new MetricViewModel("輸出功率", "W", Ui.PowerColor, s => new MetricValue(Ui.Num(s.Value(power.Id))), showBar: false)
+            {
+                Tip = tip + "在設定頁填入額定瓦數後，會顯示負載百分比。",
+            });
+        }
+
+        var volts = psu.Role(SensorRole.PsuVoltage);
+        if (volts is not null)
+        {
+            card.Metrics.Add(new MetricViewModel("12V 電壓", "V", Ui.CoreColor, s =>
+                new MetricValue(Ui.Num(s.Value(volts.Id), "0.00"), s.Sensors.GetValueOrDefault(volts.Id)?.Min is double min ? $"最低 {min:0.00}" : string.Empty), showBar: false)
+            {
+                Tip = "各路供電輸入中最低的電壓，在顯示卡端量到，已包含線材的壓降。ATX 規格是 11.4–12.6 V。",
+            });
+        }
+
+        if (psu.Role(SensorRole.PsuCurrent) is { } amps)
+        {
+            card.Metrics.Add(new MetricViewModel("12V 電流", "A", Ui.CoreColor, s => new MetricValue(Ui.Num(s.Value(amps.Id), "0.0")), showBar: false));
+        }
+
+        card.StatusReader = s => s.Value(volts?.Id) switch
+        {
+            null => new CardStatus(string.Empty, Tone.Mute, string.Empty, Tone.Mute),
+            < ExternalPsuProvider.CriticalVolts => new CardStatus("電壓低於規格", Tone.Red, string.Empty, Tone.Mute),
+            < ExternalPsuProvider.WarnVolts => new CardStatus("電壓偏低", Tone.Amber, string.Empty, Tone.Mute),
+            _ => new CardStatus("電壓正常", Tone.Teal, string.Empty, Tone.Mute),
+        };
+        return card;
+    }
+
     // ───────────────────────────── 設定 ─────────────────────────────
 
     public void ApplyConfig(AppConfig config, bool reload)
@@ -640,6 +759,16 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
         if (MemoryCard is { } memory)
         {
             yield return memory;
+        }
+
+        if (UpsCard is { } ups)
+        {
+            yield return ups;
+        }
+
+        if (PsuCard is { } psu)
+        {
+            yield return psu;
         }
     }
 

@@ -138,6 +138,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 }
 
 .hud-head h2 { font-size: 14px; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* 窄畫面不顯示代號，標題才放得下 */
+@media (max-width: 600px) { #ups-host .hud-head .code { display: none; } #ups-host .hud-head h2 { flex-shrink: 0; max-width: 55%; } }
 .hud-head .code { font: 11px var(--hud); color: var(--mute); letter-spacing: .1em; white-space: nowrap; }
 .hud-head .right { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; min-width: 0; }
 .hud-head .caption { color: var(--dim); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -282,6 +284,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   #alerts-panel { order: 3; }
   #gpu-host { order: 4; }
   #mem-host { order: 5; }
+  #ups-host { order: 5; }
   #power-panel { order: 6; }
   #trend-panel { order: 7; }
 }
