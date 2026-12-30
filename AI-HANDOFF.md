@@ -440,7 +440,8 @@
 | 2026-12-29 | 開發機的 FanCenter 與狀態網頁服務換成 v1.10.0 Release 檔案 | `--exit` 1 秒內結束，啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變，沒有警示與新的警告。網頁服務是 `1.10.0+205863d`，本機與公開網址的 healthz 都正常 |
 | 2026-12-30 | 開發機：供電異常紀錄（`ups-events` 分支，單獨執行 `UpsProvider`，沒有停掉常駐的 FanCenter） | Debug 與 Release 建置 0 警告、444 個測試通過。實機讀到範圍 94–140 V、沒有過載、降壓未動作，20 秒內沒有誤判異常。桌面總覽（模擬模式）與狀態網頁（1440／390 寬；一般、電壓偏低、停電、沒有紀錄、舊版 FanCenter）顯示正常，沒有 JS 錯誤。沒有真的停電或過載，Windows 通知也沒有實際跳出過 |
 | 2026-12-30 | 開發機的 FanCenter 與狀態網頁服務更新成 `1.11.0-dev`（`ups-events` 分支） | `--exit` 約 1 秒結束，啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變 |
-| 2026-12-30 | v1.11.0 發布 | Debug 與 Release 建置 0 警告、444 個測試通過。ProductVersion `1.11.0+228b8f8`，內含 .NET 9.0.23；執行檔以模擬模式截圖、網頁服務從 zip 解壓縮後在另一個連接埠執行都正常，沒有 JS 錯誤；GitHub 附件的 digest 與本機 SHA-256 相同。開發機還沒換成正式版。停電、過載與 Windows 通知仍未實測 |
+| 2026-12-30 | v1.11.0 發布 | Debug 與 Release 建置 0 警告、444 個測試通過。ProductVersion `1.11.0+228b8f8`，內含 .NET 9.0.23；執行檔以模擬模式截圖、網頁服務從 zip 解壓縮後在另一個連接埠執行都正常，沒有 JS 錯誤；GitHub 附件的 digest 與本機 SHA-256 相同。停電、過載與 Windows 通知仍未實測 |
+| 2026-12-30 | 開發機的 FanCenter 與狀態網頁服務換成 v1.11.0 Release 檔案 | `--exit` 1 秒內結束，啟動後 12 秒內 4 個風扇都取得控制，`config.json` 與網頁存取金鑰沒有改變，沒有警示。網頁服務的檔案和 zip 相同，本機與公開網址的 healthz 都正常。「主機與其他」啟動後約半分鐘才有數值（要先累積平均） |
 
 ---
 
@@ -448,7 +449,8 @@
 
 - **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
 - **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - 2026-12-30 起是發布前的本機建置（程式碼和 v1.11.0 相同，只差版本號）：`1.11.0-dev+61b3e53…`（commit 是分支起點，不含未提交的修改），SHA-256 `5614d99a03fe97b1825eabd4bffbdd98e86bf420fa88d96aecc23dd68370c8d8`，內含 .NET 9.0.23，檔案在 `publish\ups-events-1.11.0-dev\`。v1.11.0 的兩個 Release 附件在 `publish\release-1.11.0\`，還沒安裝。
+  - 2026-12-30 09:55 起是 v1.11.0 的 Release 檔案：`1.11.0+228b8f8`，SHA-256 `be6540d412ba6541a7e8868b88c3a0505a7749a563867fd0ed7f9068f534bf90`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.11.0\` 有同樣的兩個附件。
+  - 2026-12-30 08:19 到 09:55 是發布前的本機建置（程式碼和 v1.11.0 相同，只差版本號）：`1.11.0-dev+61b3e53…`（commit 是分支起點，不含未提交的修改），SHA-256 `5614d99a03fe97b1825eabd4bffbdd98e86bf420fa88d96aecc23dd68370c8d8`，內含 .NET 9.0.23，檔案在 `publish\ups-events-1.11.0-dev\`。
   - **還原成 v1.10.0**：用 `publish\release-1.10.0\` 的兩個附件，照下面的更新步驟 5、6 換回去；`ups-events.json` 不必動，舊版不會讀它。更新前的 `config.json` 備份在 `publish\ups-events-1.11.0-dev\rollback\`。
   - 2026-12-29 23:52 到 2026-12-30 是 v1.10.0 的 Release 檔案：`1.10.0+205863d`，SHA-256 `9e8fcc45a9e0682588f6f3d43db297cdc5625d38f6335a795ee6e0827096acd2`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.10.0\` 有同樣的兩個附件。
   - 2026-12-29 23:16 到 23:52 是發布前的本機建置（程式碼和 v1.10.0 相同，只差版本號）：`1.10.0-dev+3656839…`（建置時還沒提交，所以 commit 顯示的是分支起點），SHA-256 `e25bd44a92ccbd97e9c139ae6d57902ca1a116d21b8af8c4279ae2bd7a2c4ad8`，內含 .NET 9.0.23，檔案在 `publish\ups-1.10.0-dev\`。
@@ -468,7 +470,7 @@
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
 - **外接電源設定**：2026-12-29 依使用者要求，在 `config.json` 加上 `"ExternalPsuEnabled": true`、`"ExternalPsuRatedWatts": 800`、`"ExternalPsuOnUps": true`，其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，2026-12-30 起是 `1.11.0-dev`（從 `publish\ups-events-1.11.0-dev\web\` 更新，多了供電異常紀錄；要還原就用 `publish\release-1.10.0\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，2026-12-30 起是 v1.11.0（`1.11.0+228b8f8`，從 Release 的 zip 更新；要還原就用 `publish\release-1.10.0\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：
