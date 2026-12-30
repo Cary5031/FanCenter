@@ -9,6 +9,7 @@ using FanCenter.Core.Hardware.Lhm;
 using FanCenter.Core.Hardware.Msi;
 using FanCenter.Core.Hardware.Nvidia;
 using FanCenter.Core.Hardware.Simulation;
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Model;
 
 namespace FanCenter.Core.Engine;
@@ -2102,7 +2103,8 @@ public sealed class ControlEngine : IDisposable
         var simulation = _hub.Providers.OfType<SimulatedProvider>().FirstOrDefault();
         var phase = simulation is null ? null : (simulation.OverridePhase ?? simulation.CurrentPhase).Name;
         var syncs = _syncs.Values.Select(s => s.State).OfType<FanSyncState>().ToList();
-        return new EngineSnapshot(now, tickMilliseconds, ++_sequence, _layout.Version, sensors, fans, limits, modes, _alerts.Active(), phase, syncs);
+        return new EngineSnapshot(now, tickMilliseconds, ++_sequence, _layout.Version, sensors, fans, limits, modes, _alerts.Active(), phase, syncs,
+            _hub.Providers.OfType<IPowerEventSource>().FirstOrDefault(p => ((IHardwareProvider)p).IsActive)?.PowerEvents);
     }
 
     private void RecoverPreviousSession()

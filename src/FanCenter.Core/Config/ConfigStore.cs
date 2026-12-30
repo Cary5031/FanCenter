@@ -24,6 +24,9 @@ public sealed class ConfigStore
     /// <summary>顯示卡各路供電接頭的電阻基準（學習中的累積量與學到的基準）。</summary>
     public string PowerRailsPath => Path.Combine(Directory, "power-rails.json");
 
+    /// <summary>UPS 記錄到的停電、電壓異常與過載。</summary>
+    public string UpsEventsPath => Path.Combine(Directory, "ups-events.json");
+
     public string LogDirectory => Path.Combine(Directory, "logs");
 
     public static string DefaultDirectory =>

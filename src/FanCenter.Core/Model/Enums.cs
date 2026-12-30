@@ -104,6 +104,18 @@ public enum SensorRole
     /// <summary>UPS 的供電來源：1＝市電，0＝電池。</summary>
     UpsAcPresent,
 
+    /// <summary>市電低於這個電壓，UPS 就改用電池（V）。</summary>
+    UpsLowTransfer,
+
+    /// <summary>市電高於這個電壓，UPS 就改用電池（V）。</summary>
+    UpsHighTransfer,
+
+    /// <summary>UPS 過載：1＝過載。</summary>
+    UpsOverload,
+
+    /// <summary>UPS 的電壓調節：0＝未動作，1＝降壓，2＝升壓。</summary>
+    UpsAvr,
+
     /// <summary>電源供應器的輸出功率（W）。</summary>
     PsuPower,
 
@@ -170,6 +182,10 @@ public static class SensorRoleNames
         SensorRole.UpsCharge => "UPS 電量",
         SensorRole.UpsRuntime => "UPS 可撐時間",
         SensorRole.UpsAcPresent => "UPS 供電來源",
+        SensorRole.UpsLowTransfer => "UPS 電壓下限",
+        SensorRole.UpsHighTransfer => "UPS 電壓上限",
+        SensorRole.UpsOverload => "UPS 過載",
+        SensorRole.UpsAvr => "UPS 電壓調節",
         SensorRole.PsuPower => "電源輸出功率",
         SensorRole.PsuLoad => "電源負載",
         SensorRole.PsuVoltage => "電源 12V 電壓",

@@ -1,6 +1,7 @@
 using FanCenter.Core.Config;
 using FanCenter.Core.Control;
 using FanCenter.Core.Hardware;
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Model;
 
 namespace FanCenter.Core.Engine;
@@ -72,7 +73,8 @@ public sealed record EngineSnapshot(
     IReadOnlyList<PowerModeState> PowerModes,
     IReadOnlyList<EngineAlert> Alerts,
     string? SimulationPhase,
-    IReadOnlyList<FanSyncState> FanSyncs)
+    IReadOnlyList<FanSyncState> FanSyncs,
+    IReadOnlyList<PowerEvent>? PowerEvents = null)
 {
     public double? Value(string? sensorId) =>
         sensorId is not null && Sensors.TryGetValue(sensorId, out var s) ? s.Value : null;

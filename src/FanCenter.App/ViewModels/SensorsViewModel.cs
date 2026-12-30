@@ -231,7 +231,8 @@ public sealed partial class SensorRowViewModel : ObservableObject
     public string Name => _info.Name;
 
     /// <summary>狀態類感測器（降頻原因位元、電源狀態、UPS 供電來源）：沒有單位，最小／最大值也沒有意義。</summary>
-    private bool IsCategorical => _info.Role is SensorRole.GpuThrottleReasons or SensorRole.GpuPowerState or SensorRole.UpsAcPresent;
+    private bool IsCategorical => _info.Role is SensorRole.GpuThrottleReasons or SensorRole.GpuPowerState or SensorRole.UpsAcPresent
+        or SensorRole.UpsOverload or SensorRole.UpsAvr;
 
     public string Unit => IsCategorical ? string.Empty : _info.Unit;
 
@@ -282,6 +283,16 @@ public sealed partial class SensorRowViewModel : ObservableObject
         if (_info.Role == SensorRole.GpuPowerState)
         {
             return Ui.PowerStateText(v);
+        }
+
+        if (_info.Role == SensorRole.UpsOverload)
+        {
+            return v >= 0.5 ? "過載" : "正常";
+        }
+
+        if (_info.Role == SensorRole.UpsAvr)
+        {
+            return v >= 1.5 ? "升壓" : v >= 0.5 ? "降壓" : "未動作";
         }
 
         if (_info.Role == SensorRole.UpsAcPresent)

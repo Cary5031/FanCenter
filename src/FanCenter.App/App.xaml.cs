@@ -308,7 +308,14 @@ public partial class App : Application
             }
 
             _notifiedAlerts[alert.Key] = alert.Severity;
-            _tray.ShowAlert(alert.Title, alert.Message, alert.Severity == AlertSeverity.Critical);
+            if (alert.Severity == AlertSeverity.Info)
+            {
+                _tray.ShowBalloon(alert.Title, alert.Message);
+            }
+            else
+            {
+                _tray.ShowAlert(alert.Title, alert.Message, alert.Severity == AlertSeverity.Critical);
+            }
         }
 
         foreach (var key in _notifiedAlerts.Keys.Where(k => !active.Contains(k)).ToList())

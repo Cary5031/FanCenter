@@ -21,7 +21,8 @@ public static class ProviderFactory
     /// </summary>
     /// <param name="powerRailsPath">顯示卡接頭電阻基準的存檔位置（見 <see cref="ConfigStore.PowerRailsPath"/>）；null 表示不讀也不寫。</param>
     /// <param name="powerRailsReadOnly">只讀取接頭電阻基準，不寫入（命令列工具）。</param>
-    public static List<IHardwareProvider> CreateReal(ILogSink log, RecoveryJournal? journal, AppConfig config, string? powerRailsPath = null, bool powerRailsReadOnly = false)
+    /// <param name="upsEventsPath">供電異常紀錄的存檔位置（見 <see cref="ConfigStore.UpsEventsPath"/>）；null 表示不讀也不寫。</param>
+    public static List<IHardwareProvider> CreateReal(ILogSink log, RecoveryJournal? journal, AppConfig config, string? powerRailsPath = null, bool powerRailsReadOnly = false, string? upsEventsPath = null)
     {
         // EC 風扇與 CPU 功耗上限共用同一個協調對象：X1Pro-FanControl 在執行時兩者都只監看
         var peer = new X1ProFanControlPeer();
@@ -38,7 +39,7 @@ public static class ProviderFactory
             new EnergyMeterProvider(log),
             new CpuBoostPolicyProvider(log),
             new AcpiThermalZoneProvider(log),
-            new UpsProvider(log),
+            new UpsProvider(log, upsEventsPath),
             new ExternalPsuProvider(log, config),
         };
     }

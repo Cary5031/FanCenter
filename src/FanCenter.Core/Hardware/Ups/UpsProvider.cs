@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using FanCenter.Core.Diagnostics;
+using FanCenter.Core.Engine;
 using FanCenter.Core.Model;
 
 namespace FanCenter.Core.Hardware.Ups;
@@ -9,14 +10,25 @@ namespace FanCenter.Core.Hardware.Ups;
 /// USB 讀取放在自己的背景執行緒：UPS 沒有回應時，一次查詢可能卡住好幾秒，不能讓它拖住風扇控制的週期。
 /// <see cref="Update"/> 只發佈背景執行緒最近讀到的值。
 /// </summary>
-public sealed class UpsProvider : IHardwareProvider
+public sealed class UpsProvider : IHardwareProvider, IProviderAlerts, IPowerEventSource
 {
+    /// <summary>離 UPS 改用電池的電壓門檻不到這麼多伏特，就算「接近界限」。</summary>
+    public const double NearLimitVolts = 5;
+
     internal static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>超過這麼久沒有新讀數就顯示為無資料，不留著舊的電壓與負載。</summary>
     internal static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(8);
 
+    /// <summary>電壓異常要持續這麼久才警示；更短的只留下紀錄。</summary>
+    internal static readonly TimeSpan VoltageAlertHold = TimeSpan.FromSeconds(10);
+
+    /// <summary>恢復供電後，提示顯示這麼久。</summary>
+    internal static readonly TimeSpan RestoredShown = TimeSpan.FromMinutes(1);
+
     private readonly ILogSink _log;
+    private readonly PowerEventLog _events;
+    private DateTime _now;
     private readonly Func<IUpsDevice?> _open;
     private readonly bool _background;
     private readonly ManualResetEventSlim _stop = new();
@@ -30,17 +42,20 @@ public sealed class UpsProvider : IHardwareProvider
     private volatile bool _paused;
     private volatile string _status = "尚未啟動";
 
-    public UpsProvider(ILogSink log)
+    /// <param name="eventsPath">供電異常紀錄的存檔位置；null 表示不讀也不寫。</param>
+    public UpsProvider(ILogSink log, string? eventsPath = null)
     {
         _log = log;
+        _events = new PowerEventLog(log, eventsPath);
         _open = OpenHid;
         _background = true;
     }
 
     /// <summary>測試用：注入 UPS，不啟動背景執行緒（由測試呼叫 <see cref="Poll"/>）。</summary>
-    internal UpsProvider(ILogSink log, Func<IUpsDevice?> open)
+    internal UpsProvider(ILogSink log, Func<IUpsDevice?> open, string? eventsPath = null)
     {
         _log = log;
+        _events = new PowerEventLog(log, eventsPath);
         _open = open;
     }
 
@@ -49,6 +64,8 @@ public sealed class UpsProvider : IHardwareProvider
     public string Status => _status;
 
     public bool IsActive => _device is not null;
+
+    public IReadOnlyList<PowerEvent> PowerEvents => _device is null ? Array.Empty<PowerEvent>() : _events.Events;
 
     public void Open(HardwareRegistry registry)
     {
@@ -102,11 +119,17 @@ public sealed class UpsProvider : IHardwareProvider
         Add("charge", "電池電量", SensorKind.Level, SensorRole.UpsCharge, r => r.ChargePercent);
         Add("runtime", "預估可撐時間", SensorKind.Other, SensorRole.UpsRuntime, r => r.RuntimeSeconds / 60, "分鐘");
         Add("ac-present", "供電來源（1＝市電，0＝電池）", SensorKind.Other, SensorRole.UpsAcPresent, r => r.AcPresent is bool ac ? (ac ? 1 : 0) : null);
+        Add("low-transfer", "改用電池的電壓下限", SensorKind.Other, SensorRole.UpsLowTransfer, r => r.LowTransfer, "V");
+        Add("high-transfer", "改用電池的電壓上限", SensorKind.Other, SensorRole.UpsHighTransfer, r => r.HighTransfer, "V");
+        Add("overload", "過載（1＝過載）", SensorKind.Other, SensorRole.UpsOverload, r => r.Overload is bool o ? (o ? 1 : 0) : null);
+        Add("avr", "電壓調節（0＝未動作，1＝降壓，2＝升壓）", SensorKind.Other, SensorRole.UpsAvr,
+            r => r.Buck is null && r.Boost is null ? null : r.Buck == true ? 1 : r.Boost == true ? 2 : 0);
         registry.MarkChanged();
         _device = device;
 
         var now = DateTime.UtcNow;
         _latest = new Sample(first, now);
+        _events.Add(first, now);
         _status = $"{name}，唯讀";
         Update(now);
         if (_background)
@@ -123,6 +146,7 @@ public sealed class UpsProvider : IHardwareProvider
             return;
         }
 
+        _now = nowUtc;
         _paused = !_device.PollingEnabled;
         if (_paused)
         {
@@ -134,6 +158,53 @@ public sealed class UpsProvider : IHardwareProvider
         {
             sensor.SetValue(reading is null ? null : read(reading), nowUtc);
         }
+    }
+
+    public IEnumerable<ProviderAlert> Alerts
+    {
+        get
+        {
+            // 讀不到 UPS 時不知道現在的狀況，不發警示（紀錄還在）
+            if (_device is null || _paused || _latest is not { } latest || _now - latest.TimeUtc > MaxAge)
+            {
+                yield break;
+            }
+
+            foreach (var e in _events.Events)
+            {
+                if (Alert(e, latest.Reading) is { } alert)
+                {
+                    yield return new ProviderAlert(alert, StickySeconds: 1);
+                }
+            }
+        }
+    }
+
+    private EngineAlert? Alert(PowerEvent e, UpsReading r)
+    {
+        var id = _device!.Id;
+        var volts = e.Extreme is { } x ? $"（{x}）" : string.Empty;
+        if (e.EndUtc is DateTime end)
+        {
+            return e.Kind == PowerEventKind.Outage && !e.Interrupted && _now - end < RestoredShown
+                ? new EngineAlert("ups-restored", AlertSeverity.Info, "市電已恢復", $"{e.Title}{e.DurationText}{volts}。", id, Notify: true)
+                : null;
+        }
+
+        return e.Kind switch
+        {
+            PowerEventKind.Outage => new EngineAlert(
+                "ups-outage", AlertSeverity.Critical,
+                e.MinVolts >= PowerEvent.DeadVolts ? "市電超出範圍，UPS 正在用電池" : "停電，UPS 正在用電池",
+                $"{(r.RuntimeSeconds is double s ? $"以目前負載約可再撐 {s / 60:0} 分鐘。" : string.Empty)}請儲存工作，時間不夠時先關機。", id, Notify: true),
+            PowerEventKind.Overload => new EngineAlert(
+                "ups-overload", AlertSeverity.Critical, "UPS 過載",
+                $"負載 {r.LoadPercent:0}%，UPS 可能直接斷電。請減少負載，或把部分設備改插到其他插座。", id, Notify: true),
+            _ when e.Duration >= VoltageAlertHold => new EngineAlert(
+                "ups-voltage", AlertSeverity.Warning, $"市電{e.Title}",
+                $"目前 {r.InputVoltage:0} V{(r is { LowTransfer: double lo, HighTransfer: double hi } ? $"；低於 {lo:0} V 或高於 {hi:0} V 時 UPS 會改用電池" : string.Empty)}。", id, Notify: true),
+            _ => null,
+        };
     }
 
     private void Run()
@@ -171,7 +242,9 @@ public sealed class UpsProvider : IHardwareProvider
                 return;
             }
 
-            _latest = new Sample(_ups.Read(), nowUtc);
+            var reading = _ups.Read();
+            _latest = new Sample(reading, nowUtc);
+            _events.Add(reading, nowUtc);
         }
         catch (Exception ex) when (ex is Win32Exception or IOException)
         {

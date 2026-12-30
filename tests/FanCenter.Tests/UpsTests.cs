@@ -29,7 +29,9 @@ public class UpsTests
     [InlineData(0x1C, 0x34, "ActivePower")]
     [InlineData(0x1C, 0x44, "RatedPower")]
     [InlineData(0x1A, 0x40, null)] // 額定電壓不是實際電壓
-    [InlineData(0x1C, 0x53, null)] // 切換到電池的電壓門檻
+    [InlineData(0x1C, 0x53, "LowTransfer")]
+    [InlineData(0x1C, 0x54, "HighTransfer")]
+    [InlineData(0x1C, 0x57, null)] // 關機延遲：用不到
     [InlineData(0x1C, 0x33, null)] // 視在功率
     public void ClassifiesPowerValuesByCollection(int link, int usage, string? expected) =>
         Assert.Equal(expected, HidUps.Classify(HidUps.PowerPage, (ushort)link, HidUps.PowerPage, (ushort)usage)?.ToString());

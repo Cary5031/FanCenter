@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using FanCenter.Core.Config;
 using FanCenter.Core.Control;
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Model;
 
 namespace FanCenter.Core.Engine;
@@ -25,9 +26,13 @@ public sealed record StatusReport(
     IReadOnlyList<StatusDevice> Devices,
     IReadOnlyList<StatusAlert> Alerts,
     IReadOnlyList<FanSyncState> FanSyncs,
-    IReadOnlyList<ProviderInfo> Providers)
+    IReadOnlyList<ProviderInfo> Providers,
+    IReadOnlyList<StatusPowerEvent>? PowerEvents = null)
 {
     public const int CurrentSchema = 1;
+
+    /// <summary>報告每兩秒傳一次，只附最近的供電異常。</summary>
+    internal const int MaxPowerEvents = 30;
 
     /// <summary>API 輸出用的 JSON 設定：camelCase、列舉輸出名稱、省略 null。</summary>
     public static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
@@ -63,7 +68,8 @@ public sealed record StatusReport(
             snapshot?.Alerts.Select(a => new StatusAlert(a.Key, a.Severity, a.Title, a.Message, a.DeviceId, a.Notify)).ToList()
                 ?? new List<StatusAlert>(),
             snapshot?.FanSyncs.Select(Sanitize).ToList() ?? new List<FanSyncState>(),
-            layout.Providers);
+            layout.Providers,
+            snapshot?.PowerEvents?.Take(MaxPowerEvents).Select(e => new StatusPowerEvent(e.Kind, e.Title, e.StartUtc, e.EndUtc, e.DurationText, e.Extreme)).ToList());
     }
 
     public byte[] ToUtf8Json() => JsonSerializer.SerializeToUtf8Bytes(this, JsonOptions);
@@ -296,5 +302,8 @@ public sealed record StatusPowerMode(
     string? DesiredName,
     bool Managed,
     string? Error);
+
+/// <summary>UPS 記錄到的供電異常；沒有 <paramref name="EndUtc"/> 代表還在發生。</summary>
+public sealed record StatusPowerEvent(PowerEventKind Kind, string Title, DateTime StartUtc, DateTime? EndUtc, string Duration, string? Extreme);
 
 public sealed record StatusAlert(string Key, AlertSeverity Severity, string Title, string Message, string? DeviceId, bool Notify);

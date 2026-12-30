@@ -27,6 +27,20 @@ internal sealed record UpsReading
     /// <summary>有市電；false＝正在用電池供電。</summary>
     public bool? AcPresent { get; init; }
 
+    /// <summary>市電低於這個電壓，UPS 就改用電池（使用者在 UPS 上的設定）。</summary>
+    public double? LowTransfer { get; init; }
+
+    /// <summary>市電高於這個電壓，UPS 就改用電池。</summary>
+    public double? HighTransfer { get; init; }
+
+    public bool? Overload { get; init; }
+
+    /// <summary>正在把偏高的市電降壓輸出（AVR）。</summary>
+    public bool? Buck { get; init; }
+
+    /// <summary>正在把偏低的市電升壓輸出（AVR）。</summary>
+    public bool? Boost { get; init; }
+
     public bool IsEmpty => InputVoltage is null && OutputVoltage is null && LoadPercent is null && ActivePower is null;
 }
 
@@ -48,6 +62,17 @@ internal enum UpsField
     RatedPower,
     ChargePercent,
     RuntimeSeconds,
+    LowTransfer,
+    HighTransfer,
+}
+
+/// <summary>UPS 的開關狀態。</summary>
+internal enum UpsFlag
+{
+    AcPresent,
+    Overload,
+    Buck,
+    Boost,
 }
 
 /// <summary>
@@ -59,7 +84,6 @@ internal sealed class HidUps : IUpsDevice
     internal const ushort PowerPage = 0x84;
     internal const ushort BatteryPage = 0x85;
     private const ushort UsageUps = 0x04;
-    private const ushort UsageAcPresent = 0xD0;
     private const int HidpFeature = 2;
     private const int HidpSuccess = 0x00110000;
     private const int CapsSize = 72;
@@ -67,7 +91,7 @@ internal sealed class HidUps : IUpsDevice
     private readonly SafeFileHandle _handle;
     private readonly int _reportLength;
     private readonly Dictionary<UpsField, ValueCap> _fields = new();
-    private readonly ButtonCap? _acPresent;
+    private readonly Dictionary<UpsFlag, ButtonCap> _flags = new();
     private readonly byte[] _reportIds;
     private IntPtr _preparsed;
 
@@ -86,9 +110,9 @@ internal sealed class HidUps : IUpsDevice
             }
         }
 
-        _acPresent = FindAcPresent(BitConverter.ToUInt16(caps, 58));
+        FindFlags(BitConverter.ToUInt16(caps, 58));
         _reportIds = _fields.Values.Select(f => f.ReportId)
-            .Concat(_acPresent is { } ac ? new[] { ac.ReportId } : Array.Empty<byte>())
+            .Concat(_flags.Values.Select(f => f.ReportId))
             .Distinct()
             .ToArray();
     }
@@ -196,7 +220,12 @@ internal sealed class HidUps : IUpsDevice
             RatedPower = Value(UpsField.RatedPower, 100_000),
             ChargePercent = Value(UpsField.ChargePercent, 100),
             RuntimeSeconds = Value(UpsField.RuntimeSeconds, 7 * 86400),
-            AcPresent = ReadAcPresent(reports),
+            LowTransfer = Value(UpsField.LowTransfer, 1000),
+            HighTransfer = Value(UpsField.HighTransfer, 1000),
+            AcPresent = ReadFlag(UpsFlag.AcPresent, reports),
+            Overload = ReadFlag(UpsFlag.Overload, reports),
+            Buck = ReadFlag(UpsFlag.Buck, reports),
+            Boost = ReadFlag(UpsFlag.Boost, reports),
         };
     }
 
@@ -216,6 +245,8 @@ internal sealed class HidUps : IUpsDevice
         (PowerPage, 0x35) => UpsField.LoadPercent,
         (PowerPage, 0x34) => UpsField.ActivePower,
         (PowerPage, 0x44) => UpsField.RatedPower,
+        (PowerPage, 0x53) => UpsField.LowTransfer,
+        (PowerPage, 0x54) => UpsField.HighTransfer,
         (BatteryPage, 0x66) => UpsField.ChargePercent,
         (BatteryPage, 0x68) => UpsField.RuntimeSeconds,
         _ => null,
@@ -231,17 +262,17 @@ internal sealed class HidUps : IUpsDevice
         return Math.Pow(10, unit is 0x00F0D121 or 0x0000D121 ? exp - 7 : exp);
     }
 
-    private bool? ReadAcPresent(Dictionary<byte, byte[]> reports)
+    private bool? ReadFlag(UpsFlag flag, Dictionary<byte, byte[]> reports)
     {
-        if (_acPresent is not { } cap || !reports.TryGetValue(cap.ReportId, out var report))
+        if (!_flags.TryGetValue(flag, out var cap) || !reports.TryGetValue(cap.ReportId, out var report))
         {
             return null;
         }
 
         var usages = new ushort[64];
         var count = (uint)usages.Length;
-        return HidP_GetUsages(HidpFeature, BatteryPage, cap.LinkCollection, usages, ref count, _preparsed, report, (uint)report.Length) == HidpSuccess
-            ? Array.IndexOf(usages, UsageAcPresent, 0, (int)count) >= 0
+        return HidP_GetUsages(HidpFeature, cap.Page, cap.LinkCollection, usages, ref count, _preparsed, report, (uint)report.Length) == HidpSuccess
+            ? Array.IndexOf(usages, cap.Usage, 0, (int)count) >= 0
             : null;
     }
 
@@ -267,25 +298,35 @@ internal sealed class HidUps : IUpsDevice
         }
     }
 
-    private ButtonCap? FindAcPresent(ushort count)
+    private static readonly (UpsFlag Flag, ushort Page, ushort Usage)[] FlagUsages =
+    {
+        (UpsFlag.AcPresent, BatteryPage, 0xD0),
+        (UpsFlag.Overload, PowerPage, 0x65),
+        (UpsFlag.Boost, PowerPage, 0x6B),
+        (UpsFlag.Buck, PowerPage, 0x6E),
+    };
+
+    private void FindFlags(ushort count)
     {
         var raw = new byte[count * CapsSize];
         if (count == 0 || HidP_GetButtonCaps(HidpFeature, raw, ref count, _preparsed) != HidpSuccess)
         {
-            return null;
+            return;
         }
 
         for (var o = 0; o < count * CapsSize; o += CapsSize)
         {
+            var page = BitConverter.ToUInt16(raw, o);
             var first = BitConverter.ToUInt16(raw, o + 56);
             var last = raw[o + 12] != 0 ? BitConverter.ToUInt16(raw, o + 58) : first;
-            if (BitConverter.ToUInt16(raw, o) == BatteryPage && UsageAcPresent >= first && UsageAcPresent <= last)
+            foreach (var f in FlagUsages)
             {
-                return new ButtonCap(raw[o + 2], BitConverter.ToUInt16(raw, o + 6));
+                if (page == f.Page && f.Usage >= first && f.Usage <= last)
+                {
+                    _flags.TryAdd(f.Flag, new ButtonCap(raw[o + 2], page, f.Usage, BitConverter.ToUInt16(raw, o + 6)));
+                }
             }
         }
-
-        return null;
     }
 
     private static string ProductName(SafeFileHandle handle)
@@ -308,7 +349,7 @@ internal sealed class HidUps : IUpsDevice
 
     private readonly record struct ValueCap(byte ReportId, ushort Page, ushort Usage, ushort LinkCollection, ushort LinkPage, ushort LinkUsage, uint Unit, int UnitExponent);
 
-    private readonly record struct ButtonCap(byte ReportId, ushort LinkCollection);
+    private readonly record struct ButtonCap(byte ReportId, ushort Page, ushort Usage, ushort LinkCollection);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);

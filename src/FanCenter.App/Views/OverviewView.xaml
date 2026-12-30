@@ -18,7 +18,17 @@
                 <TextBlock Text="{Binding Label}" Style="{StaticResource Text.Label}" VerticalAlignment="Bottom" Margin="0,0,0,1" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                     <TextBlock Text="{Binding Detail}" Style="{StaticResource Text.Caption}" VerticalAlignment="Bottom" Margin="0,0,10,2" />
-                    <TextBlock Text="{Binding Text}" Style="{StaticResource Text.Metric}" VerticalAlignment="Bottom" />
+                    <TextBlock Text="{Binding Text}" VerticalAlignment="Bottom">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource Text.Metric}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Warn}" Value="True">
+                                        <Setter Property="Foreground" Value="{StaticResource AmberBrush}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <TextBlock Text="{Binding Unit}" Style="{StaticResource Text.Unit}" />
                 </StackPanel>
                 <c:GlowBar Grid.Row="1" Grid.ColumnSpan="2" Margin="0,3,0,0" BarHeight="4"
@@ -104,18 +114,29 @@
                                 Visibility="{Binding StatusText, Converter={StaticResource Visible}}" />
                     </StackPanel>
                 </c:HudPanel.HeaderRight>
-                <ItemsControl ItemsSource="{Binding Metrics}" Focusable="False" Margin="0,0,-24,-6">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <UniformGrid Rows="1" />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MetricRow}" Focusable="False" Margin="0,0,24,0" />
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
+                <StackPanel>
+                    <ItemsControl ItemsSource="{Binding Metrics}" Focusable="False" Margin="0,0,-24,-6">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Rows="1" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource MetricRow}" Focusable="False" Margin="0,0,24,0" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <Grid Margin="0,12,0,0" Background="Transparent" ToolTip="{Binding EventsTip}"
+                          Visibility="{Binding EventsText, Converter={StaticResource Visible}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="供電異常紀錄" Style="{StaticResource Text.Label}" Margin="0,0,16,0" />
+                        <TextBlock Grid.Column="1" Text="{Binding EventsText}" Style="{StaticResource Text.Caption}" LineHeight="18" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </StackPanel>
             </c:HudPanel>
         </DataTemplate>
     </UserControl.Resources>

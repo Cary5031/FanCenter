@@ -303,7 +303,7 @@
 
 ### UPS 監測（`edf687a`，v1.10.0）的內容與脈絡
 
-- 使用者要求：把 UPS 的電壓與負載整合進 FanCenter。只讀取，沒有控制，也沒有停電警示（使用者還沒要求）。
+- 使用者要求：把 UPS 的電壓與負載整合進 FanCenter。只讀取，沒有控制。停電警示與紀錄見下面的「供電異常紀錄」。
 - 為什麼不用 Windows 的電池介面：`Win32_Battery` 與 LHM 只有電量、電池電壓，沒有負載與輸入／輸出電壓。
 - `Hardware/Ups/HidUps`：依 HID 電源裝置規格（用途頁 0x84／0x85）找 UPS，不綁廠牌。只呼叫 `HidD_GetFeature`，開啟時存取權限是 0，不要加上任何寫入（UPS 有關機、自我測試的指令，寫錯會斷電）。
 - `Hardware/Ups/UpsProvider`：USB 讀取在自己的背景執行緒，每 2 秒一次，因為 UPS 沒回應時一次查詢可能卡住數秒，不能拖住風扇控制。`Update` 只發佈最近的值，超過 8 秒沒有新值就顯示無資料；中斷後自動重新開啟同一個路徑。
@@ -311,6 +311,16 @@
 - 新增 `DeviceKind.Ups` 與 `SensorRole.Ups*`；這些角色不參與控溫。總覽與狀態網頁各多一張 UPS 卡，模擬模式也有。
 - v1.9.1 以前的狀態網頁服務不會顯示 UPS 卡，FanCenter 與網頁服務都要更新。
 - 測試：`UpsTests`。
+
+### 供電異常紀錄（v1.11.0）的內容與脈絡
+
+- 使用者要求：顯示市電電壓的安全範圍、記錄市電異常、顯示 UPS 過載與降壓狀態，桌面與網頁都要有。
+- `HidUps` 多讀切換門檻（0x84:0x53／0x54）與開關 Overload（0x65）、Boost（0x6B）、Buck（0x6E），一樣只用 `HidD_GetFeature`。開發機的 CP1500PFCLCDa 是 94–140 V，沒有 Boost，也沒有提供頻率；視在功率和實際功率永遠相同，所以不算功率因數。
+- `Hardware/Ups/PowerEventLog`：只在 UPS 的背景執行緒寫入。市電（停電、偏低、偏高）與過載各自追蹤；電壓先下降再停電算同一次；恢復 4 秒才結束。平常電壓是 10 分鐘平均，偏離 10% 或離門檻不到 5 V 就算異常。
+- 存檔 `%APPDATA%\FanCenter\ups-events.json`（最近 100 筆）：開始時立刻寫入磁碟，進行中每 30 秒更新。重新啟動後 10 分鐘內異常還在就延續，否則標示「結束時間不明」。
+- 警示由 `UpsProvider` 的 `IProviderAlerts` 發出：停電與過載立即（嚴重），電壓異常持續 10 秒（警告），恢復後 1 分鐘內提示。只有 Windows 通知，沒有推播到手機。
+- 紀錄經 `EngineSnapshot.PowerEvents` 到桌面，再經狀態 API 的 `powerEvents`（最近 30 筆）到網頁；舊版沒有這個欄位時，網頁不顯示這一區。
+- 測試：`PowerEventLogTests`、`StatusReportTests.ReportIncludesPowerEvents`。
 
 ### 外接電源與主機用電估算（`edf687a`，v1.10.0）
 
@@ -426,6 +436,8 @@
 | 2026-12-29 | 開發機的 FanCenter 與狀態網頁服務都更新成 `ups-monitor` 的本機建置 `1.10.0-dev` | `--exit` 約 1 秒結束，啟動後 13 秒內 4 個風扇都取得控制，`config.json` 只多了三個外接電源設定。狀態 API 沒有警示；UPS 65 W、輸入與輸出 116 V，外接電源約 8 W、12.38 V，主機與其他約 48 W。網頁服務保留金鑰，3 個網頁檔案和原始碼相同，本機與公開網址的 healthz 都是 200、首頁有新的卡片區 |
 | 2026-12-29 | v1.10.0 發布 | Debug 與 Release 建置 0 警告、423 個測試通過。同時執行兩種組態的測試時，Release 有一次 1 個失敗（沒留下測試名稱）；之後完整重跑 37 次都通過，沒有找到原因。猜測是用真實時間的測試（例如 `EcProtocolTests.BusyEcIsRetriedForWrites`，只有 15 ms 的餘裕），再發生時先留下完整輸出。ProductVersion `1.10.0+205863d`，內含 .NET 9.0.23；執行檔以模擬模式截圖、網頁服務從 zip 解壓縮後在另一個連接埠執行都正常；GitHub 附件的 digest 與本機 SHA-256 相同 |
 | 2026-12-29 | 開發機的 FanCenter 與狀態網頁服務換成 v1.10.0 Release 檔案 | `--exit` 1 秒內結束，啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變，沒有警示與新的警告。網頁服務是 `1.10.0+205863d`，本機與公開網址的 healthz 都正常 |
+| 2026-12-30 | 開發機：供電異常紀錄（`ups-events` 分支，單獨執行 `UpsProvider`，沒有停掉常駐的 FanCenter） | Debug 與 Release 建置 0 警告、444 個測試通過。實機讀到範圍 94–140 V、沒有過載、降壓未動作，20 秒內沒有誤判異常。桌面總覽（模擬模式）與狀態網頁（1440／390 寬；一般、電壓偏低、停電、沒有紀錄、舊版 FanCenter）顯示正常，沒有 JS 錯誤。沒有真的停電或過載，Windows 通知也沒有實際跳出過 |
+| 2026-12-30 | 開發機的 FanCenter 與狀態網頁服務更新成 `1.11.0-dev`（`ups-events` 分支） | `--exit` 約 1 秒結束，啟動後 12 秒內 4 個風扇都取得控制，`config.json` 沒有改變 |
 
 ---
 
@@ -433,7 +445,9 @@
 
 - **硬體變動**：2026-12-18 起外接 RTX 3090 FE（兩個風扇、可調功耗上限、讀得到各供電輸入，接頭電阻監測已學會基準）。NVML 只看到這一張，RTX A500 沒有出現。3090 的熱點比核心高 24–26°C（見〈5.〉）。
 - **安裝位置**：`C:\Program Files\FanCenter\FanCenter.exe`。放在 Program Files，是因為排程以最高權限執行，執行檔不能放在一般程式就能覆寫的位置。
-  - 2026-12-29 23:52 起是 v1.10.0 的 Release 檔案：`1.10.0+205863d`，SHA-256 `9e8fcc45a9e0682588f6f3d43db297cdc5625d38f6335a795ee6e0827096acd2`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.10.0\` 有同樣的兩個附件。
+  - 2026-12-30 起是 `ups-events` 分支的本機建置（未提交、未發布）：`1.11.0-dev+61b3e53…`（commit 是分支起點，不含未提交的修改），SHA-256 `5614d99a03fe97b1825eabd4bffbdd98e86bf420fa88d96aecc23dd68370c8d8`，內含 .NET 9.0.23，檔案在 `publish\ups-events-1.11.0-dev\`。
+  - **還原成 v1.10.0**：用 `publish\release-1.10.0\` 的兩個附件，照下面的更新步驟 5、6 換回去；`ups-events.json` 不必動，舊版不會讀它。更新前的 `config.json` 備份在 `publish\ups-events-1.11.0-dev\rollback\`。
+  - 2026-12-29 23:52 到 2026-12-30 是 v1.10.0 的 Release 檔案：`1.10.0+205863d`，SHA-256 `9e8fcc45a9e0682588f6f3d43db297cdc5625d38f6335a795ee6e0827096acd2`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.10.0\` 有同樣的兩個附件。
   - 2026-12-29 23:16 到 23:52 是發布前的本機建置（程式碼和 v1.10.0 相同，只差版本號）：`1.10.0-dev+3656839…`（建置時還沒提交，所以 commit 顯示的是分支起點），SHA-256 `e25bd44a92ccbd97e9c139ae6d57902ca1a116d21b8af8c4279ae2bd7a2c4ad8`，內含 .NET 9.0.23，檔案在 `publish\ups-1.10.0-dev\`。
   - **還原成 v1.9.1**：用 `publish\ups-1.10.0-dev\rollback\`（v1.9.1 執行檔與更新前的 `config.json`）或 `publish\release-1.9.1\`，照下面的更新步驟 5、6 換回去；網頁服務用 `publish\release-1.9.1\` 的 zip 再安裝一次。
   - 2026-12-23 23:33 到 2026-12-29 23:16 是 v1.9.1 的 Release 檔案：`1.9.1+80f062f`，SHA-256 `f51ee65888edecc0c93318d68cffe3ae54b18f318796b7bca4a2e5b94e98c979`，與 GitHub 附件相同，內含 .NET 9.0.23。工作目錄的 `publish\release-1.9.1\` 有同樣的兩個附件。
@@ -451,7 +465,7 @@
   - 更早的 v1.5.0 在 `publish\status-web\rollback\`，另有加狀態 API 之前的 `config.json` 備份。
 - **本機狀態 API**：2026-12-14 為了狀態網頁，在 `config.json` 加上 `"StatusApiEnabled": true`、`"StatusApiPort": 8765`（等於設定頁勾選「提供本機狀態 API」），其他設定沒動。
 - **外接電源設定**：2026-12-29 依使用者要求，在 `config.json` 加上 `"ExternalPsuEnabled": true`、`"ExternalPsuRatedWatts": 800`、`"ExternalPsuOnUps": true`，其他設定沒動。
-- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，2026-12-29 起是 v1.10.0（`1.10.0+205863d`，從 `FanCenter.Web-1.10.0.zip` 更新，多了 UPS 與外接電源卡；要還原就用 `publish\release-1.9.1\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
+- **狀態網頁服務** `FanCenterWeb`（顯示名稱「FanCenter 狀態網頁」）：`C:\Program Files\FanCenter\Web\`，2026-12-30 起是 `1.11.0-dev`（從 `publish\ups-events-1.11.0-dev\web\` 更新，多了供電異常紀錄；要還原就用 `publish\release-1.10.0\` 的 zip 再安裝一次），LocalService、延遲自動啟動、127.0.0.1:8766；金鑰、歷史、`settings.json`（啟用入口網站登入）與 `handoff-key.bin` 在 `%ProgramData%\FanCenter\Web\`。更新：下載新版 zip 解壓縮後執行裡面的 `install-web.ps1`，或 `dotnet publish src\FanCenter.Web -c Release -o publish\web` 後執行 `tools\install-web.ps1`（都會保留金鑰與歷史）。
 - **對外連線**：這台的 cloudflared 是 Windows 服務，通道由 Cloudflare 儀表板管理（不是本機設定檔），要新增公開網址只能在儀表板操作（2026 年起在「Networking → Tunnels」，不在 Zero Trust 底下；新增「Published application」路由會自動建立 CNAME）。2026-12-14 經使用者同意，在既有通道加了一個公開網址指向 `http://127.0.0.1:8766`。目前的對應可以從 cloudflared 的本機指標埠 `/config` 唯讀查看。網址屬於使用者的私人網域，不寫在這裡。
 - **登入排程** `\FanCenter`：登入 5 秒後，以最高權限執行 `--minimized`。XML 和 `Infrastructure/Autostart.cs` 產生的完全相同，所以設定頁的「登入 Windows 時自動啟動」會顯示為已勾選。
 - **設定**（`%APPDATA%\FanCenter\config.json`）：2026-12-09 起依使用者要求「先都使用智慧模式看看」，是試用期，要不要維持由使用者決定：

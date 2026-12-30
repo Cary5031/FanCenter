@@ -1,3 +1,4 @@
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Model;
 
 namespace FanCenter.Core.Hardware.Simulation;
@@ -6,7 +7,7 @@ namespace FanCenter.Core.Hardware.Simulation;
 /// 模擬硬體：RTX 3090 等級 GPU（2 風扇、可調功耗上限）、CPU（含效能模式）、
 /// 主機板（CPU 風扇與 2 個機殼風扇）。用於展示與控制演算法的閉迴路測試。
 /// </summary>
-public sealed class SimulatedProvider : IHardwareProvider
+public sealed class SimulatedProvider : IHardwareProvider, IPowerEventSource
 {
     private static readonly (double X, double Y)[] StockGpuCurve = { (40, 30), (60, 40), (70, 55), (80, 75), (86, 100) };
     private static readonly (double X, double Y)[] StockCpuCurve = { (45, 25), (65, 40), (80, 65), (92, 100) };
@@ -31,6 +32,7 @@ public sealed class SimulatedProvider : IHardwareProvider
     private SimModeChannel _cpuMode = null!;
     private Sensor _uLoad = null!, _uPower = null!, _uIn = null!, _uOut = null!, _uBattery = null!, _uCharge = null!, _uRuntime = null!, _uAc = null!;
     private Sensor _pPower = null!, _pLoad = null!, _pVolts = null!, _pAmps = null!, _uOther = null!;
+    private Sensor _uLow = null!, _uHigh = null!, _uOverload = null!, _uAvr = null!;
     private bool _opened;
 
     /// <param name="gpu">GPU 熱模型（測試用，例如散熱較差的外接顯卡盒）；null＝預設的 RTX 3090 參數。</param>
@@ -51,6 +53,26 @@ public sealed class SimulatedProvider : IHardwareProvider
     public string Status => _opened ? $"模擬負載：{CurrentPhase.Name}" : "尚未啟動";
 
     public bool IsActive => _opened;
+
+    public IReadOnlyList<PowerEvent> PowerEvents { get; } = SampleEvents(DateTime.UtcNow);
+
+    private static PowerEvent[] SampleEvents(DateTime now)
+    {
+        PowerEvent Event(PowerEventKind kind, double hoursAgo, double seconds, double? min, double? max, double load, bool interrupted = false)
+        {
+            var start = now.AddHours(-hoursAgo);
+            var end = start.AddSeconds(seconds);
+            return new PowerEvent(kind, start, end, end, min, max, load, interrupted);
+        }
+
+        return new[]
+        {
+            Event(PowerEventKind.Sag, 3, 6, 98, 102, 41),
+            Event(PowerEventKind.Outage, 26, 134, 0, 0, 44),
+            Event(PowerEventKind.Overload, 50, 9, null, null, 104),
+            Event(PowerEventKind.Outage, 98, 1500, 0, 0, 12, interrupted: true),
+        };
+    }
 
     public GpuThermalPlant Gpu { get; }
 
@@ -116,6 +138,10 @@ public sealed class SimulatedProvider : IHardwareProvider
         _uRuntime = Add(ups, "runtime", "預估可撐時間", SensorKind.Other, SensorRole.UpsRuntime, "分鐘");
         _uAc = Add(ups, "ac-present", "供電來源（1＝市電，0＝電池）", SensorKind.Other, SensorRole.UpsAcPresent);
 
+        _uLow = Add(ups, "low-transfer", "改用電池的電壓下限", SensorKind.Other, SensorRole.UpsLowTransfer, "V");
+        _uHigh = Add(ups, "high-transfer", "改用電池的電壓上限", SensorKind.Other, SensorRole.UpsHighTransfer, "V");
+        _uOverload = Add(ups, "overload", "過載（1＝過載）", SensorKind.Other, SensorRole.UpsOverload);
+        _uAvr = Add(ups, "avr", "電壓調節（0＝未動作，1＝降壓，2＝升壓）", SensorKind.Other, SensorRole.UpsAvr);
         _uOther = Add(ups, "other-power", "主機與其他設備用電（估算）", SensorKind.Power, SensorRole.UpsOtherPower);
 
         var psu = registry.GetOrAdd("psu:external-gpu", "外接電源", DeviceKind.Psu);
@@ -246,6 +272,10 @@ public sealed class SimulatedProvider : IHardwareProvider
         _uCharge.SetValue(100, nowUtc);
         _uRuntime.SetValue(Math.Round(6000 / watts), nowUtc);
         _uAc.SetValue(1, nowUtc);
+        _uLow.SetValue(94, nowUtc);
+        _uHigh.SetValue(140, nowUtc);
+        _uOverload.SetValue(0, nowUtc);
+        _uAvr.SetValue(0, nowUtc);
 
         _uOther.SetValue(Math.Round((Cpu.Power + 60) / 0.9), nowUtc);
 

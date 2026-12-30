@@ -18,7 +18,7 @@
     SystemTemperature: '系統溫度', StorageTemperature: '儲存裝置', GpuPowerState: '電源狀態', MemoryModuleTemperature: '記憶體模組',
     GpuMemoryUsed: '顯示記憶體已用', GpuMemoryTotal: '顯示記憶體總量', GpuSharedMemoryUsed: '共用記憶體已用', GpuSharedMemoryTotal: '共用記憶體上限',
     UpsLoad: 'UPS 負載', UpsPower: 'UPS 輸出功率', UpsInputVoltage: 'UPS 輸入電壓', UpsOutputVoltage: 'UPS 輸出電壓', UpsBatteryVoltage: 'UPS 電池電壓',
-    UpsCharge: 'UPS 電量', UpsRuntime: 'UPS 可撐時間', UpsAcPresent: 'UPS 供電來源',
+    UpsCharge: 'UPS 電量', UpsRuntime: 'UPS 可撐時間', UpsAcPresent: 'UPS 供電來源', UpsLowTransfer: 'UPS 電壓下限', UpsHighTransfer: 'UPS 電壓上限', UpsOverload: 'UPS 過載', UpsAvr: 'UPS 電壓調節',
     PsuPower: '電源輸出功率', PsuLoad: '電源負載', PsuVoltage: '電源 12V 電壓', PsuCurrent: '電源 12V 電流', UpsOtherPower: '主機與其他設備用電（估算）',
   };
   const SEVERITY = { Critical: ['c-red', '■', '嚴重'], Warning: ['c-amber', '▲', '警告'], Info: ['c-cyan', '●', '訊息'] };
@@ -614,6 +614,7 @@
 
   function setMetric(el, m) {
     if (!el) return;
+    el.classList.toggle('val-warn', m.valueWarn === true);
     el.style.setProperty('--c', m.tone === 'alarm' ? 'var(--red)' : m.tone === 'warn' ? 'var(--amber)' : m.color ?? 'var(--accent)');
     const detail = $('.m-detail', el);
     if (detail) {
@@ -790,22 +791,44 @@
     const other = by('UpsOtherPower');
     if (other) metrics.push({ key: 'other', label: '主機與其他（估）', unit: 'W', text: finite(other.value) ? fixed(other.value, 0) : '—', bar: false, color: BAR.power, title: '由 UPS 總功率扣掉外接電源估算（電源效率以 90% 計，取 30 秒平均），包含主機、螢幕等所有插在 UPS 上的其他設備' });
     const charge = by('UpsCharge')?.value;
+    const low = by('UpsLowTransfer')?.value;
+    const high = by('UpsHighTransfer')?.value;
+    const input = by('UpsInputVoltage')?.value;
+    // 離界限不到 5 V 就提醒，與 PowerEventLog 相同
+    const near = !finite(input) ? 0 : finite(low) && input <= low + 5 ? -1 : finite(high) && input >= high - 5 ? 1 : 0;
+    const range = finite(low) && finite(high) ? `範圍 ${Math.round(low)}–${Math.round(high)}` : null;
     for (const [role, label, d1] of [['UpsInputVoltage', '輸入電壓', 0], ['UpsOutputVoltage', '輸出電壓', 0], ['UpsBatteryVoltage', '電池電壓', 1]]) {
       const s = by(role);
-      if (s) metrics.push({ key: role, label, unit: 'V', text: finite(s.value) ? fixed(s.value, d1) : '—', detail: role === 'UpsBatteryVoltage' && finite(charge) ? `${Math.round(charge)}%` : null, bar: false, color: BAR.core });
+      if (s) metrics.push({ key: role, label, unit: 'V', text: finite(s.value) ? fixed(s.value, d1) : '—', detail: role === 'UpsInputVoltage' ? range : role === 'UpsBatteryVoltage' && finite(charge) ? `${Math.round(charge)}%` : null, bar: false, color: BAR.core, valueWarn: role === 'UpsInputVoltage' && near !== 0, title: role === 'UpsInputVoltage' && range ? '市電電壓。旁邊是 UPS 設定的範圍，超出時會改用電池供電' : null });
     }
 
     const chips = [];
     const ac = by('UpsAcPresent')?.value;
     const minutes = by('UpsRuntime')?.value;
     const left = finite(minutes) ? `約 ${Math.round(minutes)} 分鐘` : null;
+    if (by('UpsOverload')?.value >= 0.5) chips.push({ text: '過載', tone: 'c-red', icon: '■', title: '負載超過 UPS 的容量，UPS 可能直接斷電' });
+    if (!(ac < 0.5)) {
+      const avr = by('UpsAvr')?.value;
+      if (near) chips.push({ text: near < 0 ? '市電電壓偏低' : '市電電壓偏高', tone: 'c-amber', icon: '▲', title: '市電接近 UPS 的允許範圍，超出時會改用電池供電' });
+      if (avr >= 0.5) chips.push({ text: avr >= 1.5 ? '升壓中' : '降壓中', tone: 'c-amber', icon: '▲', title: 'UPS 正在調節市電電壓，沒有使用電池' });
+    }
     if (finite(ac)) {
       chips.push(ac >= 0.5
         ? { text: '市電供電', tone: 'c-teal', title: left ? `以目前負載估計，停電後可撐${left}` : null }
         : { text: left ? `電池供電中 · 剩${left}` : '電池供電中', tone: 'c-red', icon: '■', title: '市電中斷，UPS 正在用電池供電' });
     }
 
-    return { id: 'ups', title: d.name, code: 'UPS', accent: 't-amber', layout: 'stacked', caption: d.detail, chips, gauges: [], metrics };
+    return { id: 'ups', title: d.name, code: 'UPS', accent: 't-amber', layout: 'stacked', caption: d.detail, chips, gauges: [], metrics, extra: powerEventsHtml(report.powerEvents) };
+  }
+
+  // 供電異常紀錄：直接列出最近 3 筆，其餘收合。舊版 FanCenter 沒有這個欄位，就不顯示
+  function powerEventsHtml(events) {
+    if (!Array.isArray(events)) return '';
+    const row = e => `<li class="${e.endUtc ? '' : 'open'}"><time>${esc(fmtDateTime.format(new Date(e.startUtc)))}</time><b>${esc(e.title)}</b><span>${esc(e.duration)}${e.extreme ? `，${esc(e.extreme)}` : ''}</span></li>`;
+    const list = items => `<ul>${items.map(row).join('')}</ul>`;
+    return '<h3>供電異常紀錄</h3>'
+      + (events.length ? list(events.slice(0, 3)) : '<p>尚無紀錄</p>')
+      + (events.length > 3 ? `<details><summary>較早的 ${events.length - 3} 筆</summary>${list(events.slice(3))}</details>` : '');
   }
 
   // 外接顯示卡的電源供應器：由顯示卡各供電輸入推算
@@ -840,7 +863,7 @@
     if (c.metrics.length) parts.push(`<div class="metrics">${c.metrics.map(metricHtml).join('')}</div>`);
     return `<section class="hud card ${c.accent}" aria-label="${esc(c.title)}">`
       + `<div class="hud-head"><span class="bar"></span><h2>${esc(c.title)}</h2><span class="code">${esc(c.code)}</span><div class="right"></div></div>`
-      + `<div class="device-body ${c.layout}">${parts.join('')}</div></section>`;
+      + `<div class="device-body ${c.layout}">${parts.join('')}</div><div class="power-events" hidden></div></section>`;
   }
 
   function renderCards(host, cards, store) {
@@ -861,7 +884,7 @@
           slot.appendChild(g.el);
           return g;
         });
-        return { root, gauges, right: $('.hud-head .right', root), metrics: [...root.querySelectorAll('.metric')], rightHtml: null };
+        return { root, gauges, right: $('.hud-head .right', root), metrics: [...root.querySelectorAll('.metric')], extra: $('.power-events', root), extraHtml: '', rightHtml: null };
       });
     }
 
@@ -871,6 +894,16 @@
       if (right !== ref.rightHtml) {
         ref.rightHtml = right;
         ref.right.innerHTML = right;
+      }
+
+      const extra = c.extra ?? '';
+      if (extra !== ref.extraHtml) {
+        const open = $('details', ref.extra)?.open === true;
+        ref.extraHtml = extra;
+        ref.extra.innerHTML = extra;
+        ref.extra.hidden = !extra;
+        const more = $('details', ref.extra);
+        if (more) more.open = open;
       }
 
       c.gauges.forEach((g, j) => updateGauge(ref.gauges[j], g));

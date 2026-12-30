@@ -24,6 +24,22 @@ public sealed class StatusReportTests : IDisposable
         new(hub, new AppConfig(), new ModelStore(null), new RecoveryJournal(Path.Combine(_dir, "recovery.json")), NullLog.Instance);
 
     [Fact]
+    public void ReportIncludesPowerEvents()
+    {
+        using var hub = new HardwareHub(new IHardwareProvider[] { new SimulatedProvider() }, NullLog.Instance);
+        var engine = CreateEngine(hub);
+        engine.Initialize();
+        var snapshot = engine.Step(DateTime.UtcNow.AddSeconds(1));
+        using var json = JsonDocument.Parse(StatusReport.Build(engine.Layout, snapshot, engine.Config, App).ToUtf8Json());
+
+        var first = json.RootElement.GetProperty("powerEvents")[0];
+        Assert.Equal("Sag", first.GetProperty("kind").GetString());
+        Assert.Equal("電壓偏低", first.GetProperty("title").GetString());
+        Assert.Equal("約 6 秒", first.GetProperty("duration").GetString());
+        Assert.EndsWith("Z", first.GetProperty("startUtc").GetString());
+    }
+
+    [Fact]
     public void ReportMatchesSnapshotAndLayout()
     {
         using var hub = new HardwareHub(new IHardwareProvider[] { new SimulatedProvider() }, NullLog.Instance);

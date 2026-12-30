@@ -8,6 +8,7 @@ using FanCenter.Core.Config;
 using FanCenter.Core.Control;
 using FanCenter.Core.Engine;
 using FanCenter.Core.Hardware;
+using FanCenter.Core.Hardware.Ups;
 using FanCenter.Core.Hardware.Nvidia;
 using FanCenter.Core.Model;
 
@@ -624,13 +625,49 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
             }
         }
 
-        AddVoltage(SensorRole.UpsInputVoltage, "輸入電壓", "0");
+        var low = ups.Role(SensorRole.UpsLowTransfer);
+        var high = ups.Role(SensorRole.UpsHighTransfer);
+        int NearLimit(EngineSnapshot s, double? volts) =>
+            volts <= s.Value(low?.Id) + UpsProvider.NearLimitVolts ? -1 : volts >= s.Value(high?.Id) - UpsProvider.NearLimitVolts ? 1 : 0;
+        var input = ups.Role(SensorRole.UpsInputVoltage);
+        if (input is not null)
+        {
+            card.Metrics.Add(new MetricViewModel("輸入電壓", "V", Ui.CoreColor, s =>
+            {
+                var v = s.Value(input.Id);
+                var range = s.Value(low?.Id) is double lo && s.Value(high?.Id) is double hi ? $"{lo:0}–{hi:0}" : string.Empty;
+                return new MetricValue(Ui.Num(v), range, Warn: NearLimit(s, v) != 0);
+            }, showBar: false) { Tip = low is null ? null : "市電電壓。旁邊是 UPS 設定的範圍，超出時會改用電池供電。" });
+        }
+
         AddVoltage(SensorRole.UpsOutputVoltage, "輸出電壓", "0");
         AddVoltage(SensorRole.UpsBatteryVoltage, "電池電壓", "0.0", charge);
 
+        var overload = ups.Role(SensorRole.UpsOverload);
+        var avr = ups.Role(SensorRole.UpsAvr);
+        card.EventsReader = s => s.PowerEvents;
         card.StatusReader = s =>
         {
             var left = s.Value(runtime?.Id) is double m ? $"約 {m:0} 分鐘" : null;
+            var onBattery = s.Value(ac?.Id) < 0.5;
+            if (s.Value(overload?.Id) >= 0.5)
+            {
+                return new CardStatus(onBattery ? "過載 · 電池供電中" : "過載", Tone.Red, string.Empty, Tone.Mute, "負載超過 UPS 的容量，UPS 可能直接斷電");
+            }
+
+            if (!onBattery)
+            {
+                if (NearLimit(s, s.Value(input?.Id)) is var near and not 0)
+                {
+                    return new CardStatus(near < 0 ? "市電電壓偏低" : "市電電壓偏高", Tone.Amber, string.Empty, Tone.Mute, "市電接近 UPS 的允許範圍，超出時會改用電池供電");
+                }
+
+                if (s.Value(avr?.Id) is >= 0.5 and var mode)
+                {
+                    return new CardStatus(mode >= 1.5 ? "市電供電 · 升壓中" : "市電供電 · 降壓中", Tone.Amber, string.Empty, Tone.Mute, "UPS 正在調節市電電壓，沒有使用電池");
+                }
+            }
+
             return s.Value(ac?.Id) switch
             {
                 null => new CardStatus(string.Empty, Tone.Mute, string.Empty, Tone.Mute),
@@ -963,7 +1000,7 @@ public sealed partial class OverviewViewModel : ObservableObject, IPage
     }
 }
 
-public readonly record struct MetricValue(string Text, string Detail = "", double? Bar = null, double BarMax = 100, double? Marker = null);
+public readonly record struct MetricValue(string Text, string Detail = "", double? Bar = null, double BarMax = 100, double? Marker = null, bool Warn = false);
 
 public readonly record struct CardStatus(string Text, Tone Tone, string Throttle, Tone ThrottleTone, string? Tip = null);
 
@@ -1015,6 +1052,34 @@ public sealed partial class DeviceCardViewModel : ObservableObject
 
     public Func<EngineSnapshot, CardStatus>? StatusReader { get; set; }
 
+    /// <summary>供電異常紀錄（UPS 卡）；null 時不顯示這一區。</summary>
+    public Func<EngineSnapshot, IReadOnlyList<PowerEvent>?>? EventsReader { get; set; }
+
+    /// <summary>最近幾筆供電異常，一行一筆。</summary>
+    [ObservableProperty]
+    private string _eventsText = string.Empty;
+
+    [ObservableProperty]
+    private string? _eventsTip;
+
+    private const int EventsShown = 3;
+    private const int EventsInTip = 20;
+
+    private void UpdateEvents(EngineSnapshot snapshot)
+    {
+        if (EventsReader?.Invoke(snapshot) is not { } events)
+        {
+            return;
+        }
+
+        static string Line(PowerEvent e) =>
+            $"{e.StartUtc.ToLocalTime():M/d HH:mm}　{e.Title}　{e.DurationText}{(e.Extreme is { } x ? $"，{x}" : string.Empty)}";
+        EventsText = events.Count == 0 ? "尚無紀錄" : string.Join(Environment.NewLine, events.Take(EventsShown).Select(Line));
+        EventsTip = events.Count > EventsShown
+            ? string.Join(Environment.NewLine, events.Take(EventsInTip).Select(Line)) + (events.Count > EventsInTip ? $"{Environment.NewLine}…共 {events.Count} 筆" : string.Empty)
+            : null;
+    }
+
     /// <summary>GPU 的 PnP 電源狀態感測器（0＝D0 … 3＝D3）；沒有則為 null。</summary>
     public string? PowerStateSensorId { get; set; }
 
@@ -1024,6 +1089,7 @@ public sealed partial class DeviceCardViewModel : ObservableObject
     public void Update(EngineSnapshot snapshot)
     {
         Sleeping = IsSleeping(snapshot);
+        UpdateEvents(snapshot);
         foreach (var metric in Metrics)
         {
             metric.Update(snapshot);
@@ -1102,6 +1168,10 @@ public sealed partial class MetricViewModel : ObservableObject
     [ObservableProperty]
     private double? _marker;
 
+    /// <summary>數值接近界限：以警示色顯示。</summary>
+    [ObservableProperty]
+    private bool _warn;
+
     public MetricViewModel(string label, string unit, Color accent, Func<EngineSnapshot, MetricValue> read, bool showBar = true)
     {
         Label = label;
@@ -1130,6 +1200,7 @@ public sealed partial class MetricViewModel : ObservableObject
         Bar = v.Bar;
         BarMax = v.BarMax;
         Marker = v.Marker;
+        Warn = v.Warn;
     }
 }
 
